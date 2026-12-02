@@ -65,6 +65,22 @@ Common routes:
 | `GET` / `POST` | `/api/nodes`, `/api/nodes/create`, `/api/nodes/update`, … | node management |
 | `POST` | `/api/panel/settings` | panel settings |
 | `POST` | `/api/iface/*`, `/api/turn/*`, `/api/routing/*`, `/api/access/*` | the same operational controls exposed by the UI |
+| `GET` | `/api/tots/status` | check the local ToTS service |
+| `POST` | `/api/tots/configs/create`, `/api/tots/configs/revoke` | issue or revoke a ToTS device configuration |
+
+### ToTS with Yandex Telemost
+
+On a bare-metal panel, pass `TOTS_TELEMOST_URL` (the guest meeting link) and `TOTS_PUBLIC_HOST`
+(the server's public IPv4) to `install-host.sh`. On an existing panel, run `bash lib/tots.sh`
+with the same environment. Both commands accept `--dry-run`. Set `PANEL_MAX_USERS` to cap new
+users created through the panel API. Its default of zero allows any number of users.
+
+Send `{"device_id":"<UUID>","password":"<device secret>","valid_days":30}` to
+`POST /api/tots/configs/create` using an admin session or a Full management token. The result
+contains `data.uri` (the private `tots://` config), `data.virtual_ip` and `data.expires_at`.
+The installer configures the meeting, and all issued configs use Telemost exclusively.
+Reuse the UUID to replace its config. To revoke it, send `{"device_id":"<UUID>"}` to
+`POST /api/tots/configs/revoke`.
 
 Because subscription secrets are intentionally generated/encrypted in the browser, the panel does **not** keep the raw
 subscription token. `GET /api/sub/users` can list subscription state, but it cannot reveal an existing raw subscription

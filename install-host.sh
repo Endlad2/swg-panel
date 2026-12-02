@@ -46,6 +46,9 @@ WG_MTU="${WG_MTU:-1280}"               # interface MTU — 1280 leaves headroom 
 
 PANEL_DOMAIN="${PANEL_DOMAIN:-}"       # panel URL: IP, host, or host/subpath (e.g. vpn.example.com/swg). Blank = this host's IP.
 STORE_CONFIGS="${STORE_CONFIGS:-true}"   # keep client configs on the panel so QR/download stay available (set false for no secrets at rest)
+TOTS_TELEMOST_URL="${TOTS_TELEMOST_URL:-}" # opt into local ToTS with this Yandex Telemost meeting
+TOTS_PUBLIC_HOST="${TOTS_PUBLIC_HOST:-}"   # required public IPv4 when enabling ToTS
+PANEL_MAX_USERS="${PANEL_MAX_USERS:-0}"    # ToTS deployment's panel user limit, 0 = unlimited
 
 SERVE_MODE="${SERVE_MODE:-}"           # internal (self-contained) | nginx | caddy | skip  (blank = ask)
 # TLS — how to obtain the certificate:
@@ -2301,6 +2304,13 @@ esac
 
 # ───────────────────────── enable ─────────────────────────
 info "Enable services"
+if [ -n "$TOTS_TELEMOST_URL" ]; then
+  _tots_args=()
+  $DRYRUN && _tots_args+=(--dry-run)
+  TOTS_TELEMOST_URL="$TOTS_TELEMOST_URL" TOTS_PUBLIC_HOST="$TOTS_PUBLIC_HOST" \
+    PANEL_MAX_USERS="$PANEL_MAX_USERS" \
+    bash "$SRC/lib/tots.sh" "${_tots_args[@]}"
+fi
 run systemctl daemon-reload
 [ "$HOST_HAS_WG" = yes ] && { run systemctl enable --quiet swg-noded; run systemctl restart swg-noded || warn "couldn't start swg-noded"; }   # restart so a re-run picks up newly-added interfaces (config.json is read only at startup)
 run systemctl enable --quiet $_NOW swg-panel-server

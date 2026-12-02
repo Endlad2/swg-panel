@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Install the ToTS server for a systemd panel. Invoked by install-host.sh or
+# directly when adding ToTS to an already installed panel.
+set -euo pipefail
+
+revision=c30712f1f5968a22132bf09a641c31b73fe768e5
+release=26.02.12.19.44
+release_sha=989775758634f85250626baa75ed622936662491b1727a91e6e20cd6752bd28d
+archive_sha=446adfcf2d7373e4bbfc53ae0822c252bedbc8ec4c20bbd584a877f5e09cf4cd
+tots_dir=/opt/swg-tots
+envfile=/etc/swg-tots/server.env
+unit=/etc/systemd/system/swg-tots.service
+dropin=/etc/systemd/system/swg-panel-server.service.d/tots.conf
+prefix=
+case "${1:-}" in
+  --dry-run) prefix="$PWD/dryrun";;
+  '') ;;
+  *) echo "Usage: bash lib/tots.sh [--dry-run]" >&2; exit 2;;
+esac
+fail(){ echo "ToTS: $*" >&2; exit 1; }
+
+public_ip=${TOTS_PUBLIC_HOST:-}
+room=${TOTS_TELEMOST_URL:-}
+limit=${PANEL_MAX_USERS:-0}
+python3 - "$public_ip" <<'PY' || fail "TOTS_PUBLIC_HOST must be an IPv4 address"
+import ipaddress
+import sys
+ipaddress.IPv4Address(sys.argv[1])
+PY
+[[ "$room" =~ ^https://telemost\.(yandex\.com|yandex\.ru|360\.yandex\.ru)/j/[0-9]+/?$ ]] ||
+  fail "TOTS_TELEMOST_URL must be a Yandex Telemost meeting URL"
+[[ "$limit" =~ ^[0-9]{1,9}$ ]] || fail "PANEL_MAX_USERS must be a nonnegative integer"
+[[ -n "$prefix" || "$EUID" == 0 ]] || fail "run as root or use --dry-run"
+
+write_file(){
+  local path="$prefix$1" mode="$2" stage
+  mkdir -p "$(dirname "$path")"
+  stage=$(mktemp "${path}.XXXXXX")
+  cat > "$stage"
+  chmod "$mode" "$stage"
+  mv -f "$stage" "$path"
+}
+
+if [[ -z "$prefix" ]]; then
+  if [[ ! -x "$tots_dir/tots-server" || ! -x "$tots_dir/setup-network.sh" ||
+        "$(cat "$tots_dir/revision" 2>/dev/null || true)" != "$revision" ]]; then
+    missing=()
+    for pair in ip:iproute2 nft:nftables sysctl:procps; do
+      command -v "${pair%:*}" >/dev/null || missing+=("${pair#*:}")
+    done
+    if (("${#missing[@]}")); then
+      command -v apt-get >/dev/null || fail "install packages: ${missing[*]}"
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+    fi
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    artifact=tots-server-x86_64-unknown-linux-gnu.tar.gz
+    binary="$work/tots-server"; network="$work/setup-network.sh"
+    if [[ "$(uname -m)" == x86_64 ]]; then
+      curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+        "https://github.com/Endlad2/ToTS/releases/download/$release/$artifact" -o "$work/server.tar.gz"
+      printf '%s  %s\n' "$release_sha" "$work/server.tar.gz" | sha256sum --check --status ||
+        fail "the ToTS release checksum does not match"
+      tar -xzf "$work/server.tar.gz" -C "$work" ./tots-server ./setup-network.sh
+    fi
+    if [[ ! -x "$binary" ]] || ! "$binary" --version >/dev/null 2>&1; then
+      command -v cc >/dev/null || {
+        command -v apt-get >/dev/null || fail "install a C toolchain to build ToTS"
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential
+      }
+      curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+        "https://codeload.github.com/Endlad2/ToTS/tar.gz/$revision" -o "$work/source.tar.gz"
+      printf '%s  %s\n' "$archive_sha" "$work/source.tar.gz" | sha256sum --check --status ||
+        fail "the ToTS source archive checksum does not match"
+      mkdir "$work/source"
+      tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components=1
+      cargo=$(command -v cargo || true)
+      if [[ -z "$cargo" && -x "$HOME/.cargo/bin/cargo" ]]; then cargo="$HOME/.cargo/bin/cargo"; fi
+      if [[ -z "$cargo" ]]; then
+        export CARGO_HOME="$work/cargo" RUSTUP_HOME="$work/rustup"
+        curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+          https://sh.rustup.rs -o "$work/rustup.sh"
+        sh "$work/rustup.sh" -y --no-modify-path --profile minimal --default-toolchain stable
+        cargo="$CARGO_HOME/bin/cargo"
+      fi
+      (cd "$work/source" && CARGO_TARGET_DIR="$work/target" "$cargo" build --locked --release -p tots-server)
+      binary="$work/target/release/tots-server"; network="$work/source/scripts/setup-network.sh"
+    fi
+    install -d -m 755 "$tots_dir"
+    install -m 755 "$binary" "$tots_dir/tots-server.new"
+    install -m 755 "$network" "$tots_dir/setup-network.sh"
+    mv -f "$tots_dir/tots-server.new" "$tots_dir/tots-server"
+    printf '%s\n' "$revision" | write_file "$tots_dir/revision" 644
+  fi
+  token=$(sed -n 's/^TOTS_ADMIN_TOKEN=//p' "$envfile" 2>/dev/null || true)
+  [[ "$token" =~ ^[0-9a-f]{64}$ ]] || token=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+else
+  token=dry-run-placeholder
+  printf '%s\n' "$revision" | write_file "$tots_dir/revision" 644
+  echo "ToTS: would install the server package or build Endlad2/ToTS at $revision"
+fi
+
+write_file "$envfile" 600 <<EOF
+TOTS_PUBLIC_HOST=$public_ip
+TOTS_API_LISTEN=127.0.0.1:9080
+TOTS_DB=/var/lib/swg-tots/tots.db
+TOTS_ADMIN_TOKEN=$token
+SWG_TOTS_TELEMOST_URL=$room
+SWG_PANEL_MAX_USERS=$limit
+EOF
+write_file "$unit" 644 <<EOF
+[Unit]
+Description=ToTS VPN for swgPanel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=$envfile
+StateDirectory=swg-tots
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=$tots_dir/setup-network.sh
+ExecStart=$tots_dir/tots-server
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+write_file "$dropin" 644 <<EOF
+[Service]
+EnvironmentFile=$envfile
+EOF
+
+if [[ -z "$prefix" ]]; then
+  systemctl daemon-reload
+  systemctl restart swg-tots.service
+  for ((attempt=0; attempt<20; attempt++)); do
+    if systemctl is-active --quiet swg-tots.service &&
+       [[ "$(curl -fsS --max-time 2 http://127.0.0.1:9080/health 2>/dev/null || true)" == ok ]]; then
+      systemctl enable --quiet swg-tots.service
+      if systemctl is-active --quiet swg-panel-server; then
+        systemctl restart swg-panel-server
+      fi
+      exit 0
+    fi
+    sleep 1
+  done
+  fail "the service did not become ready; see journalctl -u swg-tots.service"
+fi

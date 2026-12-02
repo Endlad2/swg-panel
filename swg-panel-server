@@ -745,7 +745,8 @@ _LOCKLESS_POST = frozenset({"/api/update/check", "/api/turn/check-updates", "/ap
                             "/api/integrations/webhook/test", "/api/nodes/transfer/preflight"})
 # POSTs that wait on the network and DO save: dispatched without _api_lock like the set above, but each handler takes
 # the lock itself around its reads and its write. Not _LOCKLESS_POST — that set's promise is that nothing is saved.
-_SELF_LOCKING_POST = frozenset({"/api/vk-pool/check"})
+_TOTS_POST = frozenset({"/api/tots/configs/create", "/api/tots/configs/revoke"})
+_SELF_LOCKING_POST = frozenset({"/api/vk-pool/check"}) | _TOTS_POST
 
 # /api/state is identical for every poller and rebuilt from scratch on each call (roster read off disk,
 # per-node health-RRD reads, then a full-bundle JSON encode). Every open SPA tab polls it every 5s, so on a
@@ -25438,7 +25439,63 @@ _SYNC_SEQ = itertools.count(1)   # every node sync's arrival number — TrafficL
 
 # ───────────────────────── API ─────────────────────────
 
+def tots_api(path, body):
+    """Translate operator calls to the co-located ToTS management API."""
+    room = os.environ.get("SWG_TOTS_TELEMOST_URL")
+    token = os.environ.get("TOTS_ADMIN_TOKEN")
+    if not room or not token:
+        return 503, {"ok": False, "error": "ToTS is not configured", "code": "tots_disabled"}
+
+    route, method, payload = "/health", "GET", None
+    if path in _TOTS_POST:
+        try:
+            device_id = str(uuid.UUID(body.get("device_id", "")))
+        except (ValueError, AttributeError, TypeError):
+            return 400, {"ok": False, "error": "device_id must be a UUID", "code": "bad_request"}
+        route = "/v1/configs"
+        if path == "/api/tots/configs/create":
+            password = body.get("password")
+            days = body.get("valid_days", 30)
+            if (not isinstance(password, str) or not 8 <= len(password.encode("utf-8", "surrogatepass")) <= 256
+                    or type(days) is not int or not 1 <= days <= 3650):
+                return 400, {"ok": False, "error": "invalid password or validity period", "code": "bad_request"}
+            method = "POST"
+            payload = json.dumps({
+                "device_id": device_id, "password": password, "valid_days": days,
+                "provider": "telemost", "provider_data": {"telemost": {"join_link": room}},
+            })
+        else:
+            route, method = route + "/" + device_id, "DELETE"
+
+    conn = http.client.HTTPConnection("127.0.0.1", 9080, timeout=90 if method == "POST" else 5)
+    try:
+        conn.request(method, route, body=payload, headers={
+            "Authorization": "Bearer " + token, "Content-Type": "application/json",
+        })
+        response = conn.getresponse()
+        if method == "GET" and response.status == 200 and response.read(16) == b"ok":
+            return 200, {"ok": True, "data": {"provider": "telemost"}}
+        if method == "DELETE" and response.status in (204, 404):
+            return 200, {"ok": True}
+        if method == "POST" and response.status == 200:
+            config = json.loads(response.read(16384))
+            if isinstance(config.get("uri"), str) and config["uri"].startswith("tots://"):
+                return 200, {"ok": True, "data": {
+                    "device_id": device_id, "uri": config["uri"], "virtual_ip": config["virtual_ip"],
+                    "expires_at": config["expires_at"],
+                }}
+    except (OSError, http.client.HTTPException, ValueError, AttributeError, KeyError):
+        pass
+    finally:
+        conn.close()
+    return 502, {"ok": False, "error": "ToTS could not complete the request", "code": "tots_unavailable"}
+
+
 def api(method, path, qs, body, deps):
+    if (method == "POST" and path in _TOTS_POST) or (method == "GET" and path == "/api/tots/status"):
+        if not deps.get("auth"):
+            return 503, {"ok": False, "error": "ToTS requires panel authentication", "code": "tots_disabled"}
+        return tots_api(path, body)
     fleet = deps["fleet"]; roster_path = deps["roster_path"]
     nodes = nodes_load(deps["nodes_path"])
     snaps = deps.get("node_snaps") or {}; seen = deps.get("node_seen") or {}
@@ -28915,6 +28972,9 @@ def api(method, path, qs, body, deps):
         if not name:
             return 400, {"ok": False, "error": "name is required", "code": "bad_request"}
         roster = roster_load(roster_path)
+        limit = int(os.environ.get("SWG_PANEL_MAX_USERS") or 0)
+        if limit > 0 and len(roster["users"]) >= limit:
+            return 409, {"ok": False, "error": "panel user limit reached", "code": "user_limit"}
         uid = gen_id()
         while uid in roster["users"]:
             uid = gen_id()
