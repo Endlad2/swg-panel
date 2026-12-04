@@ -81,45 +81,24 @@ For WB Chat, build `tots-server` from the ToTS workspace with
 `TOTS_WB_CHAT_BUILD_DIR` along with `TOTS_PUBLIC_HOST`. A Telemost meeting is optional.
 `GET /api/tots/status` lists the available providers in `data.providers`.
 
-MAX runs the call from the client's own account, so the panel never holds a MAX
-login. Enable it with `TOTS_MAX=1` (or `TOTS_MAX=1 bash lib/tots.sh` on an
-existing panel); a Telemost meeting and a staged build are both optional. Add
-`"provider":"max"` and the binding produced by `tots-client --max_connect` to
-`POST /api/tots/configs/create`:
+MAX runs on the client's own session: the account *and* the group live in the
+client's browser profile (desktop) or WebView (phones). The panel never sees
+either, so a MAX config carries no provider data at all. Enable it with
+`TOTS_MAX=1` (or `TOTS_MAX=1 bash lib/tots.sh` on an existing panel); a
+Telemost meeting and a staged build are both optional.
 
 ```json
 {
   "device_id": "<UUID>", "password": "<device secret>", "valid_days": 30,
-  "provider": "max",
-  "max_binding": {
-    "group_id": "-80425095163241",
-    "access_token": "<MAX web access token>",
-    "device_id": "<MAX device id>",
-    "user_agent": {"deviceType": "WEB", "appName": "Chrome"}
-  }
+  "provider": "max"
 }
 ```
 
-The group must be the canonical `-<digits>` address, i.e. the `group_id` from
-`https://web.max.ru/-<digits>`. The panel validates the shape and forwards the
-binding to the local ToTS API; the resulting `tots://` URI carries it, so the
-device needs no MAX login of its own.
-
-Send `{"device_id":"<UUID>","password":"<device secret>","valid_days":30}` to
-`POST /api/tots/configs/create` using an admin session or a Full management token. The result
-contains `data.uri` (the private `tots://` config), `data.virtual_ip` and `data.expires_at`.
-Add `"provider":"wb-chat"`, `"client_user_id":"<client WB Chat ID>"` and
-`"wb_chat_server_session":"<Base64 of the server account session.wb-session>"` to issue a WB Chat
-config. The panel derives the server user ID from the session. Use different accounts on the
-client and server. The server keeps this credential for reconnects. The client supplies its own
-session file at runtime. The URI contains the account IDs and the device password.
-Reuse the UUID to replace its config. To revoke it, send `{"device_id":"<UUID>"}` to
-`POST /api/tots/configs/revoke`.
-
-Because subscription secrets are intentionally generated/encrypted in the browser, the panel does **not** keep the raw
-subscription token. `GET /api/sub/users` can list subscription state, but it cannot reveal an existing raw subscription
-URL. Enabling/rotating through the operator API therefore requires the same `token_sha`, `token_by_sk` and escrow
-material that the SPA supplies. This preserves the project's existing no-plaintext-subscription-secret design.
+That is the whole request. The result is a `tots://` URI that names the provider
+and the relay; the device supplies its own binding, so the config can be shared
+without handing out an account. A request that carries `max_binding`,
+`max_group_id`, `max_access_token`, `max_device_id` or `max_user_agent` is
+refused rather than silently dropped — those belong on the client.
 
 ### Management examples
 

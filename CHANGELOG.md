@@ -8,11 +8,9 @@ earlier releases predate the changelog — see the git history. · Русски�
 ### Added
 
 - **MAX configs for ToTS.** `TOTS_MAX=1` (or `TOTS_MAX=1 bash lib/tots.sh` on an existing panel) enables the `max`
-  provider: `POST /api/tots/configs/create` accepts `"provider":"max"` with a `max_binding` object (`group_id`,
-  `access_token`, `device_id`, optional `user_agent`) and forwards it to the co-located ToTS API. MAX has no
-  server-side account — the call is opened by the client from the binding, so the panel stores nothing but the
-  config. `GET /api/tots/status` lists `max` in `data.providers` when it is enabled. The group must be the canonical
-  `-<digits>` address (the `https://web.max.ru/-<digits>` form is normalised).
+  provider: `POST /api/tots/configs/create` accepts `"provider":"max"` and nothing else. The MAX account *and* the
+  group live on the client (its browser profile or WebView), so the panel stores no token and no chat id; a request
+  that carries either is refused. `GET /api/tots/status` lists `max` in `data.providers` when it is enabled.
 
 ## [1.8.11-beta] — 2026-11-01
 

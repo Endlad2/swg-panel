@@ -25474,47 +25474,18 @@ def tots_wb_chat_payload(body):
 
 
 def tots_max_payload(body):
-    """Build MAX provider_data from the account binding the operator supplies.
+    """MAX provider data: nothing.
 
-    MAX has no server-side account: the call is opened by the client with the
-    bound account, so the panel only stores the binding the operator pasted.
+    The MAX account *and* the group live on the client (its browser profile or
+    WebView). A config only says that this device relays through MAX, so the
+    panel stores no account and no chat id — a request that carries either is
+    refused instead of being quietly ignored.
     """
-    binding = body.get("max_binding")
-    if binding is None:
-        binding = {
-            "group_id": body.get("max_group_id"),
-            "access_token": body.get("max_access_token"),
-            "device_id": body.get("max_device_id"),
-            "user_agent": body.get("max_user_agent"),
-        }
-    if not isinstance(binding, dict) or len(binding) > 8:
-        raise ValueError("MAX requires a binding object")
-    group = binding.get("group_id") or binding.get("group_url")
-    token = binding.get("access_token")
-    device = binding.get("device_id")
-    agent = binding.get("user_agent")
-    if isinstance(group, str):
-        group = group.strip().rstrip("/")
-        if group.startswith("https://web.max.ru/"):
-            group = group[len("https://web.max.ru/"):]
-    if not isinstance(group, str) or not re.fullmatch(r"-[0-9]{1,19}", group):
-        raise ValueError("MAX group must look like -80425095163241")
-    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,8192}", token):
-        raise ValueError("MAX requires the account access token")
-    if not isinstance(device, str) or not re.fullmatch(r"[^\s]{4,128}", device):
-        raise ValueError("MAX requires the account device id")
-    if agent is None:
-        agent = {}
-    if not isinstance(agent, dict) or len(agent) > 32 or any(
-            not isinstance(key, str) or not isinstance(value, (str, bool, int, float))
-            for key, value in agent.items()):
-        raise ValueError("MAX user_agent must be a flat object")
-    return {
-        "provider": "max",
-        "provider_data": {"max": {
-            "group_id": group, "access_token": token, "device_id": device, "user_agent": agent,
-        }},
-    }
+    for key in ("max_binding", "max_group_id", "max_group_url",
+                "max_access_token", "max_token", "max_device_id", "max_user_agent"):
+        if key in body:
+            raise ValueError("MAX account and group stay on the client; send only provider=max")
+    return {"provider": "max", "provider_data": {"max": {}}}
 
 
 def tots_api(path, body):
