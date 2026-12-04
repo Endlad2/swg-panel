@@ -68,17 +68,51 @@ Common routes:
 | `GET` | `/api/tots/status` | check the local ToTS service |
 | `POST` | `/api/tots/configs/create`, `/api/tots/configs/revoke` | issue or revoke a ToTS device configuration |
 
-### ToTS with Yandex Telemost
+### ToTS
 
 On a bare-metal panel, pass `TOTS_TELEMOST_URL` (the guest meeting link) and `TOTS_PUBLIC_HOST`
 (the server's public IPv4) to `install-host.sh`. On an existing panel, run `bash lib/tots.sh`
 with the same environment. Both commands accept `--dry-run`. Set `PANEL_MAX_USERS` to cap new
 users created through the panel API. Its default of zero allows any number of users.
 
+For WB Chat, build `tots-server` from the ToTS workspace with
+`cargo build --locked --release -p tots-server`. Stage the executable and
+`scripts/setup-network.sh` in a directory on the panel host and pass its path as
+`TOTS_WB_CHAT_BUILD_DIR` along with `TOTS_PUBLIC_HOST`. A Telemost meeting is optional.
+`GET /api/tots/status` lists the available providers in `data.providers`.
+
+MAX runs the call from the client's own account, so the panel never holds a MAX
+login. Enable it with `TOTS_MAX=1` (or `TOTS_MAX=1 bash lib/tots.sh` on an
+existing panel); a Telemost meeting and a staged build are both optional. Add
+`"provider":"max"` and the binding produced by `tots-client --max_connect` to
+`POST /api/tots/configs/create`:
+
+```json
+{
+  "device_id": "<UUID>", "password": "<device secret>", "valid_days": 30,
+  "provider": "max",
+  "max_binding": {
+    "group_id": "-80425095163241",
+    "access_token": "<MAX web access token>",
+    "device_id": "<MAX device id>",
+    "user_agent": {"deviceType": "WEB", "appName": "Chrome"}
+  }
+}
+```
+
+The group must be the canonical `-<digits>` address, i.e. the `group_id` from
+`https://web.max.ru/-<digits>`. The panel validates the shape and forwards the
+binding to the local ToTS API; the resulting `tots://` URI carries it, so the
+device needs no MAX login of its own.
+
 Send `{"device_id":"<UUID>","password":"<device secret>","valid_days":30}` to
 `POST /api/tots/configs/create` using an admin session or a Full management token. The result
 contains `data.uri` (the private `tots://` config), `data.virtual_ip` and `data.expires_at`.
-The installer configures the meeting, and all issued configs use Telemost exclusively.
+Add `"provider":"wb-chat"`, `"client_user_id":"<client WB Chat ID>"` and
+`"wb_chat_server_session":"<Base64 of the server account session.wb-session>"` to issue a WB Chat
+config. The panel derives the server user ID from the session. Use different accounts on the
+client and server. The server keeps this credential for reconnects. The client supplies its own
+session file at runtime. The URI contains the account IDs and the device password.
 Reuse the UUID to replace its config. To revoke it, send `{"device_id":"<UUID>"}` to
 `POST /api/tots/configs/revoke`.
 

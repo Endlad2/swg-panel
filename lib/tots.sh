@@ -21,16 +21,41 @@ fail(){ echo "ToTS: $*" >&2; exit 1; }
 
 public_ip=${TOTS_PUBLIC_HOST:-}
 room=${TOTS_TELEMOST_URL:-}
+build_dir=${TOTS_WB_CHAT_BUILD_DIR:-}
+max_enabled=${TOTS_MAX:-0}
 limit=${PANEL_MAX_USERS:-0}
 python3 - "$public_ip" <<'PY' || fail "TOTS_PUBLIC_HOST must be an IPv4 address"
 import ipaddress
 import sys
 ipaddress.IPv4Address(sys.argv[1])
 PY
-[[ "$room" =~ ^https://telemost\.(yandex\.com|yandex\.ru|360\.yandex\.ru)/j/[0-9]+/?$ ]] ||
+if [[ -z "$room" && -r "$envfile" ]]; then
+  room=$(sed -n 's/^SWG_TOTS_TELEMOST_URL=//p' "$envfile")
+fi
+[[ -z "$room" || "$room" =~ ^https://telemost\.(yandex\.com|yandex\.ru|360\.yandex\.ru)/j/[0-9]+/?$ ]] ||
   fail "TOTS_TELEMOST_URL must be a Yandex Telemost meeting URL"
 [[ "$limit" =~ ^[0-9]{1,9}$ ]] || fail "PANEL_MAX_USERS must be a nonnegative integer"
 [[ -n "$prefix" || "$EUID" == 0 ]] || fail "run as root or use --dry-run"
+
+wb_chat=0
+installed_revision=$(cat "$tots_dir/revision" 2>/dev/null || true)
+if [[ -r "$envfile" && -z "${TOTS_MAX:-}" ]]; then
+  max_enabled=$(sed -n 's/^SWG_TOTS_MAX=//p' "$envfile")
+fi
+[[ "$max_enabled" =~ ^[01]$ ]] || fail "TOTS_MAX must be 0 or 1"
+if [[ -n "$build_dir" ]]; then
+  [[ -x "$build_dir/tots-server" && -f "$build_dir/setup-network.sh" ]] ||
+    fail "TOTS_WB_CHAT_BUILD_DIR must contain tots-server and setup-network.sh"
+  "$build_dir/tots-server" --version >/dev/null || fail "the staged ToTS binary cannot run"
+  revision=wb-chat-$(cat "$build_dir/tots-server" "$build_dir/setup-network.sh" | sha256sum | cut -d' ' -f1)
+  wb_chat=1
+elif [[ "$installed_revision" =~ ^wb-chat-[0-9a-f]{64}$ &&
+        -x "$tots_dir/tots-server" && -x "$tots_dir/setup-network.sh" ]]; then
+  revision=$installed_revision
+  wb_chat=1
+fi
+[[ -n "$room" || "$wb_chat" == 1 || "$max_enabled" == 1 ]] ||
+  fail "set TOTS_WB_CHAT_BUILD_DIR, TOTS_MAX=1 or configure a Telemost meeting"
 
 write_file(){
   local path="$prefix$1" mode="$2" stage
@@ -43,7 +68,7 @@ write_file(){
 
 if [[ -z "$prefix" ]]; then
   if [[ ! -x "$tots_dir/tots-server" || ! -x "$tots_dir/setup-network.sh" ||
-        "$(cat "$tots_dir/revision" 2>/dev/null || true)" != "$revision" ]]; then
+        "$installed_revision" != "$revision" ]]; then
     missing=()
     for pair in ip:iproute2 nft:nftables sysctl:procps; do
       command -v "${pair%:*}" >/dev/null || missing+=("${pair#*:}")
@@ -57,7 +82,9 @@ if [[ -z "$prefix" ]]; then
     trap 'rm -rf "$work"' EXIT
     artifact=tots-server-x86_64-unknown-linux-gnu.tar.gz
     binary="$work/tots-server"; network="$work/setup-network.sh"
-    if [[ "$(uname -m)" == x86_64 ]]; then
+    if [[ -n "$build_dir" ]]; then
+      binary="$build_dir/tots-server"; network="$build_dir/setup-network.sh"
+    elif [[ "$(uname -m)" == x86_64 ]]; then
       curl --fail --silent --show-error --location --retry 3 --max-time 120 \
         "https://github.com/Endlad2/ToTS/releases/download/$release/$artifact" -o "$work/server.tar.gz"
       printf '%s  %s\n' "$release_sha" "$work/server.tar.gz" | sha256sum --check --status ||
@@ -99,7 +126,7 @@ if [[ -z "$prefix" ]]; then
 else
   token=dry-run-placeholder
   printf '%s\n' "$revision" | write_file "$tots_dir/revision" 644
-  echo "ToTS: would install the server package or build Endlad2/ToTS at $revision"
+  echo "ToTS: would install server revision $revision"
 fi
 
 write_file "$envfile" 600 <<EOF
@@ -108,6 +135,8 @@ TOTS_API_LISTEN=127.0.0.1:9080
 TOTS_DB=/var/lib/swg-tots/tots.db
 TOTS_ADMIN_TOKEN=$token
 SWG_TOTS_TELEMOST_URL=$room
+SWG_TOTS_WB_CHAT=$wb_chat
+SWG_TOTS_MAX=$max_enabled
 SWG_PANEL_MAX_USERS=$limit
 EOF
 write_file "$unit" 644 <<EOF

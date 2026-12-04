@@ -3,6 +3,17 @@
 All notable user-facing changes to **swgPanel**. This file starts at `1.3.11-beta`;
 earlier releases predate the changelog — see the git history. · Русский: [CHANGELOG.ru.md](CHANGELOG.ru.md)
 
+## [Unreleased]
+
+### Added
+
+- **MAX configs for ToTS.** `TOTS_MAX=1` (or `TOTS_MAX=1 bash lib/tots.sh` on an existing panel) enables the `max`
+  provider: `POST /api/tots/configs/create` accepts `"provider":"max"` with a `max_binding` object (`group_id`,
+  `access_token`, `device_id`, optional `user_agent`) and forwards it to the co-located ToTS API. MAX has no
+  server-side account — the call is opened by the client from the binding, so the panel stores nothing but the
+  config. `GET /api/tots/status` lists `max` in `data.providers` when it is enabled. The group must be the canonical
+  `-<digits>` address (the `https://web.max.ru/-<digits>` form is normalised).
+
 ## [1.8.11-beta] — 2026-11-01
 
 ### Added

@@ -25439,11 +25439,93 @@ _SYNC_SEQ = itertools.count(1)   # every node sync's arrival number — TrafficL
 
 # ───────────────────────── API ─────────────────────────
 
+def tots_wb_chat_payload(body):
+    client_id = body.get("client_user_id")
+    session = body.get("wb_chat_server_session")
+    if not isinstance(session, str) or not 1 <= len(session) <= 43692:
+        raise ValueError("wb_chat_server_session must be a Base64 WB Chat session")
+    try:
+        decoded = base64.b64decode(session, validate=True)
+        if len(decoded) > 32768 or base64.b64encode(decoded).decode("ascii") != session:
+            raise ValueError
+        account = json.loads(decoded.decode("utf-8"))
+        server_id = account["user_id"]
+        if type(account["version"]) is not int or account["version"] != 1:
+            raise ValueError
+        token = account["access_token"]
+        key = account.get("validation_key")
+        if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
+            raise ValueError
+        if key is not None and (not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key)):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError("invalid WB Chat server session") from None
+    for user_id in (client_id, server_id):
+        if (not isinstance(user_id, str) or user_id in (".", "..")
+                or not re.fullmatch(r"[a-zA-Z0-9._:-]{1,256}", user_id)):
+            raise ValueError("WB Chat requires valid client and server user IDs")
+    if client_id == server_id:
+        raise ValueError("WB Chat requires distinct client and server accounts")
+    return {
+        "provider": "wb-chat",
+        "provider_data": {"wb-chat": {"client_user_id": client_id, "server_user_id": server_id}},
+        "wb_chat_server_session": session,
+    }
+
+
+def tots_max_payload(body):
+    """Build MAX provider_data from the account binding the operator supplies.
+
+    MAX has no server-side account: the call is opened by the client with the
+    bound account, so the panel only stores the binding the operator pasted.
+    """
+    binding = body.get("max_binding")
+    if binding is None:
+        binding = {
+            "group_id": body.get("max_group_id"),
+            "access_token": body.get("max_access_token"),
+            "device_id": body.get("max_device_id"),
+            "user_agent": body.get("max_user_agent"),
+        }
+    if not isinstance(binding, dict) or len(binding) > 8:
+        raise ValueError("MAX requires a binding object")
+    group = binding.get("group_id") or binding.get("group_url")
+    token = binding.get("access_token")
+    device = binding.get("device_id")
+    agent = binding.get("user_agent")
+    if isinstance(group, str):
+        group = group.strip().rstrip("/")
+        if group.startswith("https://web.max.ru/"):
+            group = group[len("https://web.max.ru/"):]
+    if not isinstance(group, str) or not re.fullmatch(r"-[0-9]{1,19}", group):
+        raise ValueError("MAX group must look like -80425095163241")
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,8192}", token):
+        raise ValueError("MAX requires the account access token")
+    if not isinstance(device, str) or not re.fullmatch(r"[^\s]{4,128}", device):
+        raise ValueError("MAX requires the account device id")
+    if agent is None:
+        agent = {}
+    if not isinstance(agent, dict) or len(agent) > 32 or any(
+            not isinstance(key, str) or not isinstance(value, (str, bool, int, float))
+            for key, value in agent.items()):
+        raise ValueError("MAX user_agent must be a flat object")
+    return {
+        "provider": "max",
+        "provider_data": {"max": {
+            "group_id": group, "access_token": token, "device_id": device, "user_agent": agent,
+        }},
+    }
+
+
 def tots_api(path, body):
     """Translate operator calls to the co-located ToTS management API."""
     room = os.environ.get("SWG_TOTS_TELEMOST_URL")
     token = os.environ.get("TOTS_ADMIN_TOKEN")
-    if not room or not token:
+    wb_chat = os.environ.get("SWG_TOTS_WB_CHAT") == "1"
+    max_provider = os.environ.get("SWG_TOTS_MAX") == "1"
+    providers = (["telemost"] if room else []) + (["wb-chat"] if wb_chat else []) + (
+        ["max"] if max_provider else [])
+    if not token or not providers:
         return 503, {"ok": False, "error": "ToTS is not configured", "code": "tots_disabled"}
 
     route, method, payload = "/health", "GET", None
@@ -25460,10 +25542,25 @@ def tots_api(path, body):
                     or type(days) is not int or not 1 <= days <= 3650):
                 return 400, {"ok": False, "error": "invalid password or validity period", "code": "bad_request"}
             method = "POST"
-            payload = json.dumps({
+            request = {
                 "device_id": device_id, "password": password, "valid_days": days,
-                "provider": "telemost", "provider_data": {"telemost": {"join_link": room}},
-            })
+            }
+            provider = body.get("provider", providers[0])
+            if provider == "wb-chat" and wb_chat:
+                try:
+                    request.update(tots_wb_chat_payload(body))
+                except ValueError as exc:
+                    return 400, {"ok": False, "error": str(exc), "code": "bad_request"}
+            elif provider == "max" and max_provider:
+                try:
+                    request.update(tots_max_payload(body))
+                except ValueError as exc:
+                    return 400, {"ok": False, "error": str(exc), "code": "bad_request"}
+            elif provider == "telemost" and room:
+                request.update(provider="telemost", provider_data={"telemost": {"join_link": room}})
+            else:
+                return 400, {"ok": False, "error": "ToTS provider is unavailable", "code": "bad_request"}
+            payload = json.dumps(request)
         else:
             route, method = route + "/" + device_id, "DELETE"
 
@@ -25474,7 +25571,7 @@ def tots_api(path, body):
         })
         response = conn.getresponse()
         if method == "GET" and response.status == 200 and response.read(16) == b"ok":
-            return 200, {"ok": True, "data": {"provider": "telemost"}}
+            return 200, {"ok": True, "data": {"provider": providers[0], "providers": providers}}
         if method == "DELETE" and response.status in (204, 404):
             return 200, {"ok": True}
         if method == "POST" and response.status == 200:
