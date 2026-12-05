@@ -14,7 +14,7 @@ import { Store, api, bus, useStore } from "./store.js";
 import { go } from "./router.js";
 import { pickThemed, NODE_COLOR_DEFAULT, toThemed, themeMode } from "./theme.js";
 import { kindOf, iTypeOf, targetType, nodeStale, nodeStatusOf, lastHeard, ifaceNotUp, wdttOn, ghostIface, ghostPeers, turnDown,
-         turnProxiesFor, ifaceIsAwg, kindLabel, platformLabel, candDialPort, scKindByName, awgDict3, awg3Cls, awg3Tip, tip3 } from "./model.js";
+         turnProxiesFor, ifaceIsAwg, kindLabel, platformLabel, candDialPort, scKindByName, awgDict3, awg3Cls, awg3Tip, tip3, mrttRunning } from "./model.js";
 import { turnFork, turnColor, turnForkList, forkLabel, forkProduct, forkPickLabel } from "./turn-catalog.js";
 import {
   Ic, ICON, Tag, Panel, Badge, StatusTag, CmdErr, Sheet, footRow, secTitle, SearchBox, Switch, Dropdown,
@@ -36,7 +36,7 @@ import { TurnProxiesBlock, turnEnabled, WdttCard, WDTT_COLOR, ForkTag, ifaceTurn
          openSetupTurn, wdttRecreateFresh, wdttRestoreIdentity, WdttDeleteSheet, csqttRunLine } from "./turn.js";
 import { PeerGrid, NodeRail, NodesRailPanel } from "./grids.js";
 import { IgnoredIfacesCard, openOnboardIface, openEditIface, openConnectionEdit, OrphanRow,
-         AdoptIfaceSheet, AdoptDormantWdttSheet, AdoptCsqttSheet } from "./iface.js";
+         AdoptIfaceSheet, AdoptDormantWdttSheet, AdoptCsqttSheet, openEditMrtt } from "./iface.js";
 import { openNodeCreate, openNodeEdit, openNodeRemove, openNodeRecover, openNodeRotate, openNodeRollback, openNodeTransferWatch,
          openNodeMigrate, openNodeTransfer, unflagNode, bootCmd } from "./sheets-crud.js";
 import { confirmRestoreInterface, confirmRestoreAllInterfaces, openRecreateRekey } from "./peer-actions.js";
@@ -290,6 +290,8 @@ export function NodeDetail({ node: rawName }) {
   const hasWdtt = wdttIfaces.length > 0;   // WDTT forks are self-contained turn-family servers → also shown in the Turn-proxies section
   const csqttIfaces = (snap && snap.csqtt || []).filter(c => c && c.iface);   // csqtt-owned raw-TUN interfaces → shown (flagged) in the interfaces section too, like WDTT
   const hasCsqtt = csqttIfaces.length > 0;   // csqtt: self-contained raw-TUN turn server → also shown in the Turn-proxies section
+  const mrttIfaces = (snap && snap.mrtt || []).filter(m => m && m.iface);   // MRTT-owned raw-TUN interfaces (csqtt's sibling) → listed in the interfaces section
+  const hasMrtt = mrttIfaces.length > 0;
   // nothing for a turn-proxy to forward to → do not offer to create one (see TurnProxiesBlock)
   const canFrontTurn = userKeys.some(k => (meta[k] || {}).listen_port);
   const here = Store.recon.peers.filter(p => p.targets.some(t => t.node === name));
@@ -448,8 +450,8 @@ export function NodeDetail({ node: rawName }) {
       })}</div>
     <//>` : null}
 
-    <${Panel} icon="globe" title=${T("User interfaces")} tone="ready" count=${userKeys.length + wdttIfaces.length + Object.keys(nrec.wdtt_cfg || {}).filter(ifn => !wdttIfaces.some(w => w.iface === ifn)).length + csqttIfaces.length + Object.keys(nrec.csqtt_cfg || {}).filter(ifn => !csqttIfaces.some(c => c.iface === ifn)).length}
-        actions=${html`<${Fragment}>${(() => { const mr = Object.values(nrec.missing_ifaces || {}).filter(mi => mi && mi.ripe).length; return mr ? html`<button class="btn btn-mini restore" title=${T("Recreate this node's missing interfaces with their original identities — node-rebuild recovery")} onClick=${() => confirmRestoreAllInterfaces(name)}><${Ic} i="refresh"/> ${mr > 1 ? T("Restore {v1}", { v1: plural(mr, "interface") }) : T("Restore interface")}</button>` : null; })()}${turnEnabled() && nrec.turn_manage && !hasTurns && !hasWdtt && !hasCsqtt && canFrontTurn ? html`<button class="btn btn-mini" disabled=${blocked || nrec.turn_arch_ok === false} title=${blocked ? T("Unavailable while the node is down / converting") : nrec.turn_arch_ok === false ? T("No turn-proxy build for this node's architecture{arch} — only amd64 and arm64 are supported.", { arch: nrec.arch ? " (" + nrec.arch + ")" : "" }) : T("Set up the node's first turn-proxy")} onClick=${() => openSetupTurn(name)}><${Ic} i="plus"/> ${isMobile() ? T("New proxy") : T("Setup turn-proxy")}</button>` : null}${isMobile() ? html`<button class="btn btn-mini ico" title=${T("These interfaces' live logs")} onClick=${() => openLogs({ nodes: [nrec.id], src: ["iface:*"] })}><${Ic} i="doc"/></button>` : null}<button class="btn btn-mini ico" title=${T("Interface defaults in Settings → Interfaces")} onClick=${() => goSettings("defaults")}><${Ic} i="gear"/></button><button class="btn btn-mini" disabled=${blocked} title=${blocked ? T("Unavailable while the node is down / converting") : ""} onClick=${() => openOnboardIface(name)}><${Ic} i="plus"/> ${isMobile() ? T("rowact|New") : T("Create new interface")}</button><//>`}>
+    <${Panel} icon="globe" title=${T("User interfaces")} tone="ready" count=${userKeys.length + wdttIfaces.length + Object.keys(nrec.wdtt_cfg || {}).filter(ifn => !wdttIfaces.some(w => w.iface === ifn)).length + csqttIfaces.length + Object.keys(nrec.csqtt_cfg || {}).filter(ifn => !csqttIfaces.some(c => c.iface === ifn)).length + mrttIfaces.length + Object.keys(nrec.mrtt_cfg || {}).filter(ifn => !mrttIfaces.some(m => m.iface === ifn)).length}
+        actions=${html`<${Fragment}>${(() => { const mr = Object.values(nrec.missing_ifaces || {}).filter(mi => mi && mi.ripe).length; return mr ? html`<button class="btn btn-mini restore" title=${T("Recreate this node's missing interfaces with their original identities — node-rebuild recovery")} onClick=${() => confirmRestoreAllInterfaces(name)}><${Ic} i="refresh"/> ${mr > 1 ? T("Restore {v1}", { v1: plural(mr, "interface") }) : T("Restore interface")}</button>` : null; })()}${turnEnabled() && nrec.turn_manage && !hasTurns && !hasWdtt && !hasCsqtt && !hasMrtt && canFrontTurn ? html`<button class="btn btn-mini" disabled=${blocked || nrec.turn_arch_ok === false} title=${blocked ? T("Unavailable while the node is down / converting") : nrec.turn_arch_ok === false ? T("No turn-proxy build for this node's architecture{arch} — only amd64 and arm64 are supported.", { arch: nrec.arch ? " (" + nrec.arch + ")" : "" }) : T("Set up the node's first turn-proxy")} onClick=${() => openSetupTurn(name)}><${Ic} i="plus"/> ${isMobile() ? T("New proxy") : T("Setup turn-proxy")}</button>` : null}${isMobile() ? html`<button class="btn btn-mini ico" title=${T("These interfaces' live logs")} onClick=${() => openLogs({ nodes: [nrec.id], src: ["iface:*"] })}><${Ic} i="doc"/></button>` : null}<button class="btn btn-mini ico" title=${T("Interface defaults in Settings → Interfaces")} onClick=${() => goSettings("defaults")}><${Ic} i="gear"/></button><button class="btn btn-mini" disabled=${blocked} title=${blocked ? T("Unavailable while the node is down / converting") : ""} onClick=${() => openOnboardIface(name)}><${Ic} i="plus"/> ${isMobile() ? T("rowact|New") : T("Create new interface")}</button><//>`}>
       ${(() => {
         // server-side pending (no data yet): the simple "waiting…" chip. creating → wg/awg tag; onboarding → "load".
         const pcard = (ifn, label, type) => html`<div class="ifcard pending" key=${label + ":" + ifn}>
@@ -504,7 +506,7 @@ export function NodeDetail({ node: rawName }) {
           const _t = g.type || (_w ? "wdtt" : (_m.awg_params && Object.keys(_m.awg_params).length) ? "awg" : "wg");
           const _port = _w ? String(_w.listen || "").split(":").pop() : "";
           return html`<div class=${"ifcard pending down"} key=${"del:" + ifn}>
-            <div class="ifcard-top"><span class=${"iftype " + _t + (_t === "awg" && (g.gen3 || awgDict3(_m.awg_params)) ? " awg3" : "")} ...${tip3(_t === "awg" && (g.gen3 || awgDict3(_m.awg_params)))}>${_t === "wdtt" ? "WDTT" : _t}</span><span class="ifname">${ifn}</span><span class="grow"></span><${CmdErr} err=${(nrec.cmd_errors || {})[ifn]}/><${StatusTag} cls="tg-del" icon="clock" label="deleting" title=${T("The node tears it down on its next sync")}/></div>
+            <div class="ifcard-top"><span class=${"iftype " + _t + (_t === "awg" && (g.gen3 || awgDict3(_m.awg_params)) ? " awg3" : "")} ...${tip3(_t === "awg" && (g.gen3 || awgDict3(_m.awg_params)))}>${_t === "wdtt" ? "WDTT" : _t === "mrtt" ? "MRTT" : _t}</span><span class="ifname">${ifn}</span><span class="grow"></span><${CmdErr} err=${(nrec.cmd_errors || {})[ifn]}/><${StatusTag} cls="tg-del" icon="clock" label="deleting" title=${T("The node tears it down on its next sync")}/></div>
             <div class="ifcard-rows">
               <div class="ifrow"><span class="l">${T("Listen")}</span><span class="r addr">${g.listen || (_w
                 ? (_w.fork || "wdtt") + (_port ? ":" + _port : "")
@@ -518,7 +520,7 @@ export function NodeDetail({ node: rawName }) {
         // suggestions (name / subnet / port) account for it.
         // A WDTT interface is REPORTED via stats.wdtt (it owns its own interface), not the wg/awg `meta` map — so
         // its optimistic "creating" card must dedupe against the live WDTT set too, else it lingers as a ghost.
-        const _wLive = new Set([...((Store.stats[name] || {}).wdtt || []), ...((Store.stats[name] || {}).csqtt || [])].filter(w => w && w.iface).map(w => w.iface));   // self-contained (WDTT + csqtt) live ifaces — for optimistic create/delete dedup
+        const _wLive = new Set([...((Store.stats[name] || {}).wdtt || []), ...((Store.stats[name] || {}).csqtt || []), ...((Store.stats[name] || {}).mrtt || [])].filter(w => w && w.iface).map(w => w.iface));   // self-contained (WDTT + csqtt + MRTT) live ifaces — for optimistic create/delete dedup
         const _reported = i => (meta && meta[i]) || _wLive.has(i);
         for (const k of Object.keys(Store.ifaceNew)) {
           if (!k.startsWith(_pfx)) continue;
@@ -538,7 +540,7 @@ export function NodeDetail({ node: rawName }) {
         // reading left the card on "deleting" for ever after deleting the managed instance beside it. The
         // orphan card this used to suppress is now prevented at the source, on the node (_wdtt_remove drops
         // the cached proc walk it was being resurrected from).
-        const _stillOnNode = i => _reported(i) || !!(nrec.wdtt_cfg || {})[i] || !!(nrec.csqtt_cfg || {})[i];
+        const _stillOnNode = i => _reported(i) || !!(nrec.wdtt_cfg || {})[i] || !!(nrec.csqtt_cfg || {})[i] || !!(nrec.mrtt_cfg || {})[i];
         for (const k of Object.keys(Store.ifaceGone)) {
           if (!k.startsWith(_pfx)) continue;
           const i = k.slice(_pfx.length);
@@ -900,6 +902,58 @@ export function NodeDetail({ node: rawName }) {
           .filter(([ifn]) => !csqttIfaces.some(c => c.iface === ifn) && !pending.includes(ifn)
                              && !(_cAdopting.has(ifn) && (nrec.csqtt_candidates || []).some(c => c && c.iface === ifn)))
           .map(([ifn, cc]) => cmcard(ifn, cc || {}));
+        // MRTT in the node store (mrtt_cfg) but NOT yet reported in snap.mrtt — a just-created instance the node hasn't
+        // brought up, or one it rebuilds from panel state. Same "starting" card csqtt shows, so it never vanishes in
+        // that window; a removal in flight is handled by the delCard above, exactly as for the other two kinds.
+        const mmcard = (ifn, mc) => (migrating ? html`<div class="ifcard down" key=${"mmig:" + ifn}>
+            <div class="ifcard-top"><span class="iftype mrtt">MRTT</span><span class="ifname">${ifn}</span><span class="grow"></span>
+              <${StatusTag} cls="tg-busy" icon="clock" label=${T("tag|migrating")}
+                title=${T("This node is being migrated — the server comes back with it.")}/></div>
+            <div class="ifcard-rows"><div class="ifrow"><span class="l faint">${T("it comes back with the node")}</span></div></div>
+          </div>` : html`<a class="ifcard down" key=${"mrtt-cfg:" + ifn} href=${"#/node/" + encodeURIComponent(name) + "/" + encodeURIComponent(ifn)} title=${T("Open the MRTT server — details and settings")}>
+          <div class="ifcard-top"><span class="iftype mrtt">MRTT</span><span class="ifname">${(mc.title || "").trim() || ifn}</span><span class="grow"></span>
+            ${html`<${StatusTag} cls="tg tg-pending" icon="clock" label=${T("tag|starting")} title=${T("The node brings it up on its next sync")}/>`}</div>
+          <div class="ifcard-rows">
+            <div class="ifrow"><span class="l">${T("Listen (local)")}</span><span class="r addr">${ifn + (portOf(mc.listen) ? ":" + portOf(mc.listen) : "")}</span></div>
+            <div class="ifrow"><span class="l">${T("Subnet")}</span><span class="r addr">${mc.tun_addr || "—"}</span></div>
+            <div class="ifrow"><span class="l faint">${T("waiting for the node to bring it up…")}</span></div>
+          </div></a>`);
+        const mmcards = Object.entries(nrec.mrtt_cfg || {})
+          .filter(([ifn]) => !mrttIfaces.some(m => m.iface === ifn) && !pending.includes(ifn))
+          .map(([ifn, mc]) => mmcard(ifn, mc || {}));
+        // MRTT-owned interface card — csqCard's twin: raw TUN, so Listen shows the host:port and Subnet the tun_addr,
+        // no fork tag, and the version takes the fork tag's place (this family has exactly one pinned release). The
+        // pencil opens the MRTT edit sheet; the tile itself opens the instance page.
+        const mrttCard = m => {
+          const active = mrttRunning(m);
+          const mcfg = (nrec.mrtt_cfg || {})[m.iface] || {};
+          const ps = here.filter(p => p.targets.some(t => t.node === name && t.iface === m.iface));
+          const onlc = ps.filter(p => p.targets.some(t => t.node === name && t.iface === m.iface && t.online)).length;
+          const _mop = Store.ifaceOp[name + "|" + m.iface];
+          const _mopTag = opTag(name + "|" + m.iface);
+          const mconverting = (nrec.proc_status || "").startsWith("converting");
+          const idim = mconverting || !active || (_mop && _mop.phase === "busy");
+          const href = "#/node/" + encodeURIComponent(name) + "/" + encodeURIComponent(m.iface);
+          const it = ifReorder.item(m.iface);
+          const badge = html`<span class="iftype mrtt">MRTT</span><span class="ifname">${((mcfg.title || "").trim() || m.title || m.iface)}</span>`;
+          return html`<a key=${"mrtt-if:" + m.iface} class=${"ifcard" + (idim ? " down" : "") + (blocked ? " locked" : "") + it.cls} href=${href} draggable=${false} data-rid=${it.rid}>
+            <div class="ifcard-top"><span class="drag-grip" title=${T("Drag to reorder")} onClick=${e => e.preventDefault()} ...${ifReorder.grip(m.iface)} dangerouslySetInnerHTML=${{ __html: GRIP_SVG }}></span>${(blocked || (_mop && _mop.phase === "busy")) ? badge
+              : html`<button class="ifc-edit" title=${T("Edit MRTT server · {v1}", { v1: m.iface })} onClick=${e => { e.preventDefault(); e.stopPropagation(); openEditMrtt(name, m.iface); }}>${badge}<span class="ifc-pic"><${Ic} i="pencil"/></span></button>`}<span class="grow"></span><span class="tg tg-mrtt" title=${T("MRTT's pinned release")}>${m.version || html`<span class="faint">${T("value|unknown")}</span>`}</span>${mconverting
+                ? html`<${StatusTag} cls="tg-convert" icon="clock" label="converting" title=${T("The node is converting between bare-metal and docker")}/>`
+                : _mopTag ? _mopTag
+                : !(nrec.mrtt_cfg || {})[m.iface] ? html`<span class="tg tg-pending" title=${T("This panel holds no record of this MRTT server, though the node still has it — so nothing starts it and its users aren't in the roster. Open it to see what the node runs.")}><${Ic} i="info"/>${T("tag|unclaimed")}</span>`
+                : active ? null
+                : m.stopped ? html`<span class="tg-off" title=${T("Stopped by you — open to Start it")}><${Ic} i="stop"/>${T("tag|stopped")}</span>`
+                : html`<span class="tg tg-busy"><${Ic} i="clock"/>${T("tag|starting")}</span>`}</div>
+            <div class="ifcard-rows">
+              <div class="ifrow"><span class="l">${T("Listen (local)")}</span><span class="r addr">${m.iface + (portOf(m.listen) ? ":" + portOf(m.listen) : "")}</span></div>
+              <div class="ifrow"><span class="l">${T("Subnet")}</span><span class="r addr">${m.tun_addr || "—"}</span></div>
+              <div class="ifrow"><span class="l">DNS</span><span class="r addr">${m.dns || mcfg.dns || "—"}</span></div>
+              <div class="ifrow"><span class="l">${T("Peers")}</span><span class="r">${ps.length
+                ? html`<${OnlinePeersTag} nodeId=${name} iface=${m.iface} orphans=${0} orphHref=${href}
+                    trigger=${() => html`<b class=${"oncount" + (onlc ? " on" : "")}>${onlc}</b><span class="faint">/${ps.length}</span>`}/>`
+                : html`<span class="faint">${T("None")}</span>`}</span></div>
+            </div></a>`; };
         // csqtt-owned interface card — same chrome as the WDTT card (self-contained kind), but raw-TUN: Listen shows
         // the host:port, Subnet shows the tun_addr, no fork tag, and the pencil opens the csqtt edit modal.
         const csqCard = c => {
@@ -939,13 +993,15 @@ export function NodeDetail({ node: rawName }) {
             </div></a>`; };
         return metaErr ? html`<div class="notice warn"><${Ic} i="warn"/><span>${T("This node hasn't reported in yet — its interfaces will show up here once it runs the installer and syncs.")}<br/><br/>${T("Lost the enrollment token or the install command? Rotate the node's token to generate a fresh install command.")}</span></div>`
           : !meta ? html`<div class="loading"><span class="spin"></span>${T("reading server…")}</div>`
-          : (!userKeys.length && !pending.length && !mcards.length && !gcards.length && !wdttIfaces.length && !csqttIfaces.length && !wmcards.length && !cmcards.length && !xcards.length && !ccards.length && !dcards.length && !cqcards.length) ? html`<div class="notice warn"><${Ic} i="warn"/><span>${T("No managed interfaces reported.")}</span></div>`
-          : html`<div class="ifgrid" ...${ifReorder.container()}>${mcards}${wmcards}${cmcards}${gcards}${ifaceIds.map(ifn => {
+          : (!userKeys.length && !pending.length && !mcards.length && !gcards.length && !wdttIfaces.length && !csqttIfaces.length && !mrttIfaces.length && !wmcards.length && !cmcards.length && !mmcards.length && !xcards.length && !ccards.length && !dcards.length && !cqcards.length) ? html`<div class="notice warn"><${Ic} i="warn"/><span>${T("No managed interfaces reported.")}</span></div>`
+          : html`<div class="ifgrid" ...${ifReorder.container()}>${mcards}${wmcards}${cmcards}${mmcards}${gcards}${ifaceIds.map(ifn => {
               if (Store.ifaceGone[_pfx + ifn]) return delCard(ifn, Store.ifaceGone[_pfx + ifn]);   // teardown in flight → the inert "deleting" card, in place
               const _w = wdttIfaces.find(w => w.iface === ifn);   // WDTT interface → its card (reorders in the same grid); else a normal wg/awg card
               if (_w) return wcard(_w);
               const _c = csqttIfaces.find(c => c.iface === ifn);   // csqtt interface → its card (self-contained raw-TUN, like WDTT)
               if (_c) return csqCard(_c);
+              const _m = mrttIfaces.find(m => m.iface === ifn);   // …and MRTT, the third self-contained kind
+              if (_m) return mrttCard(_m);
               const m = meta[ifn];
               if (!m) return null;   // ifaceIds is built before the ifaceGone sweep below, so a marker cleared THIS render can leave a name with nothing behind it — rendering it would read meta of undefined and blank the page
               const it = ifReorder.item(ifn);
@@ -1210,15 +1266,16 @@ export function nodeIfaces(node, { gone = false } = {}) {
   const isSys = k => (meta[k] && meta[k].system) || k.startsWith(pfx) || k.startsWith("swg_");
   const wdtt = new Map(((Store.stats[node] || {}).wdtt || []).filter(w => w && w.iface).map(w => [w.iface, w]));
   const csqtt = new Map(((Store.stats[node] || {}).csqtt || []).filter(c => c && c.iface).map(c => [c.iface, c]));   // csqtt owns its own raw-TUN iface too
+  const mrtt = new Map(((Store.stats[node] || {}).mrtt || []).filter(m => m && m.iface).map(m => [m.iface, m]));   // MRTT is the third kind with the same shape
   const gonePfx = node + "|";
   const goneOn = gone ? Object.keys(Store.ifaceGone).filter(k => k.startsWith(gonePfx)).map(k => k.slice(gonePfx.length)) : [];
-  const names = [...new Set([...Object.keys(meta).filter(k => !isSys(k)), ...wdtt.keys(), ...csqtt.keys(), ...goneOn.filter(k => !isSys(k))])];
+  const names = [...new Set([...Object.keys(meta).filter(k => !isSys(k)), ...wdtt.keys(), ...csqtt.keys(), ...mrtt.keys(), ...goneOn.filter(k => !isSys(k))])];
   return orderById(names, nrec.iface_order, x => x).map(ifn => {
-    const w = wdtt.get(ifn), cc = csqtt.get(ifn), m = meta[ifn];
+    const w = wdtt.get(ifn), cc = csqtt.get(ifn), mm = mrtt.get(ifn), m = meta[ifn];
     return {
-      ifn, wdtt: !!w, csqtt: !!cc,
-      type: (w || scKindByName(ifn) === "wdtt") ? "wdtt" : (cc || scKindByName(ifn) === "csqtt") ? "csqtt" : (m && m.awg_params && Object.keys(m.awg_params).length) ? "awg" : "wg",
-      muted: nodeStale(node) || (w ? (w.active !== "active" && !w.await_restore) : cc ? (cc.active !== "active") : ifaceNotUp(node, ifn)),
+      ifn, wdtt: !!w, csqtt: !!cc, mrtt: !!mm,
+      type: (w || scKindByName(ifn) === "wdtt") ? "wdtt" : (cc || scKindByName(ifn) === "csqtt") ? "csqtt" : (mm || scKindByName(ifn) === "mrtt") ? "mrtt" : (m && m.awg_params && Object.keys(m.awg_params).length) ? "awg" : "wg",
+      muted: nodeStale(node) || (w ? (w.active !== "active" && !w.await_restore) : cc ? (cc.active !== "active") : mm ? !mrttRunning(mm) : ifaceNotUp(node, ifn)),
     };
   });
 }
@@ -1240,7 +1297,7 @@ export const ifaceTags = node => nodeIfaces(node).map(x => IfaceTag(node, x));
 function ifaceSummary(node, nTurn) {
   const c = {};
   nodeIfaces(node).forEach(x => { const k = x.type === "awg" && awg3Cls(node, x.ifn) ? "awg3" : x.type; c[k] = (c[k] || 0) + 1; });
-  const order = ["wg", "awg", "awg3", "wdtt", "csqtt"];
+  const order = ["wg", "awg", "awg3", "wdtt", "csqtt", "mrtt"];
   const keys = [...order.filter(k => c[k]), ...Object.keys(c).filter(k => !order.includes(k))];
   const tags = keys.map(k => html`<span class=${"tg m-sum tg-" + (k === "awg3" ? "awg awg3" : k)}>${k === "awg3" ? "awg 3.1" : k}${c[k] > 1 ? " ×" + c[k] : ""}</span>`);
   if (nTurn) tags.push(html`<span class="tg m-sum tg-turn">turn${nTurn > 1 ? " ×" + nTurn : ""}</span>`);

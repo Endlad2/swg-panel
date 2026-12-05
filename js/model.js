@@ -10,7 +10,7 @@
  * dropdown, filter, badge and peer-create dispatch follows. See docs/APP-JS-SPLIT-PLAN.md §5.
  */
 
-import { isWdttIface, isCsqttIface, isSelfContainedIface, portOf } from "./util.js";
+import { isWdttIface, isCsqttIface, isMrttIface, isSelfContainedIface, SELF_CONTAINED_KINDS, portOf } from "./util.js";
 import { Store } from "./store.js";
 import { T } from "./i18n.js";
 import { portsClean, portsToks, portsSpans } from "./rulerows.js";   // the port rules' grammar — the never-cut list reads it too
@@ -43,6 +43,9 @@ export const wdttCfgClaims = (cfg, iface) =>
 // The csqtt twin, deliberately written out rather than left inline: csqtt has no second device today, and the
 // only way that stays true on purpose is if the question has a place to be answered when it stops being true.
 export const csqttCfgClaims = (cfg, iface) => !!(cfg || {})[iface];
+// …and MRTT's, written out for the same reason: one UDP listener and one raw TUN, so today the key is the whole
+// claim — but the question has a place to be answered the day that stops being true.
+export const mrttCfgClaims = (cfg, iface) => !!(cfg || {})[iface];
 
 export function wdttOn(node, iface) {
   if (!node || !iface) return false;
@@ -59,6 +62,14 @@ export function csqttOn(node, iface) {
   if (((Store.stats[node] || {}).csqtt || []).some(c => c && c.iface === iface)) return true;
   return csqttCfgClaims(((Store.nodes || []).find(x => x.id === node) || {}).csqtt_cfg, iface);
 }
+// The MRTT sibling, and the one that needs it most: MRTT takes any free-form name (_MRTT_IFACE_RE on the node), so
+// there is not even a pattern to fall back to — an instance nobody's name matches is classified ONLY by asking the
+// fleet. Without this every "is this one of ours?" check answered no and MRTT fell into the WireGuard bucket.
+export function mrttOn(node, iface) {
+  if (!node || !iface) return false;
+  if (((Store.stats[node] || {}).mrtt || []).some(m => m && m.iface === iface)) return true;
+  return mrttCfgClaims(((Store.nodes || []).find(x => x.id === node) || {}).mrtt_cfg, iface);
+}
 // ── NAME → kind, asked of the FLEET ───────────────────────────────────────────────────────────────
 // Several call sites (dropdown groups, interface filters, NIC lists) hold only an interface NAME — no node,
 // no roster target — and so could only ever ask the two regexes "is it called wdtt<N> / csqtt<N>?". That
@@ -71,6 +82,7 @@ export function scKindByName(name) {
   for (const nid of Object.keys(Store.stats || {})) {
     if (wdttOn(nid, name)) return "wdtt";
     if (csqttOn(nid, name)) return "csqtt";
+    if (mrttOn(nid, name)) return "mrtt";
   }
   // ⚠️ SHARE THE PREDICATE, don't re-implement it. This loop used to inline `(n.wdtt_cfg || {})[name]` — a
   // second copy of the test wdttOn owns — so teaching wdttOn about a RAW instance's second device fixed the
@@ -80,19 +92,22 @@ export function scKindByName(name) {
   for (const n of (Store.nodes || [])) {
     if (wdttCfgClaims(n.wdtt_cfg, name)) return "wdtt";
     if (csqttCfgClaims(n.csqtt_cfg, name)) return "csqtt";
+    if (mrttCfgClaims(n.mrtt_cfg, name)) return "mrtt";
   }
-  return isWdttIface(name) ? "wdtt" : isCsqttIface(name) ? "csqtt" : null;
+  return isWdttIface(name) ? "wdtt" : isCsqttIface(name) ? "csqtt" : isMrttIface(name) ? "mrtt" : null;
 }
 // Does this roster TARGET land on a self-contained turn instance? The authoritative form of util.js's
 // isSelfContainedTarget: targetType consults the roster `type`, then the node's live set, then the name.
-export const isSelfContainedTgt = (t) => !!t && (targetType(t) === "wdtt" || targetType(t) === "csqtt");
+export const isSelfContainedTgt = (t) => !!t && (targetType(t) === "wdtt" || targetType(t) === "csqtt" || targetType(t) === "mrtt");
 export const isWdttName = (name) => scKindByName(name) === "wdtt";
 export const isCsqttName = (name) => scKindByName(name) === "csqtt";
+export const isMrttName = (name) => scKindByName(name) === "mrtt";
 export const isSelfContainedName = (name) => !!scKindByName(name);
 
 export function kindOf(node, iface, type) {
   if (type === "wdtt" || wdttOn(node, iface) || isWdttIface(iface)) return "wdtt";
   if (type === "csqtt" || csqttOn(node, iface) || isCsqttIface(iface)) return "csqtt";   // raw-TUN self-contained kind (not in describe; keyed by the live set, then name/type)
+  if (type === "mrtt" || mrttOn(node, iface) || isMrttIface(iface)) return "mrtt";        // same shape as csqtt; the name is free-form, so the fleet answers first
   const m = (Store.describe[node] || {})[iface];
   // The TOOL the node reports wins. "Carries obfuscation params" is a fact about the conf FILE, and the two
   // can disagree: `msk-main/wg0`, taken over from a plain-WG container, picked up S/H/I lines from an
@@ -202,19 +217,20 @@ export function ifaceIsAwg(iface) {
   return false;
 }
 // interface-filter dropdown values: "" / "*" = all · "*awg" / "*wg" / "*wdtt" = all of one type · else an exact name.
-export const ifaceIsAll = v => !v || v === "*" || v === "*awg" || v === "*wg" || v === "*wdtt" || v === "*csqtt";   // an aggregate (multi-iface) filter value
+export const ifaceIsAll = v => !v || v === "*" || v === "*awg" || v === "*wg" || v === "*wdtt" || v === "*csqtt" || v === "*mrtt";   // an aggregate (multi-iface) filter value
 // Does an interface pass the filter value? Pass the roster TARGET as `t` wherever there is one (every caller
 // has one): its `type` is authoritative, so a wdtt/csqtt deployment on an operator-named interface is filtered
 // as its real kind instead of falling through the negative "*wg" test into the WireGuard bucket. Without a
 // target this asks the fleet by name (scKindByName), which is still far better than the bare pattern.
 export function ifaceMatch(iface, filter, t) {
   if (!filter || filter === "*") return true;
-  const sc = t ? (kind => kind === "wdtt" || kind === "csqtt" ? kind : null)(targetType(t)) : scKindByName(iface);
+  const sc = t ? (kind => kind === "wdtt" || kind === "csqtt" || kind === "mrtt" ? kind : null)(targetType(t)) : scKindByName(iface);
   if (filter === "*wdtt") return sc === "wdtt";
   if (filter === "*csqtt") return sc === "csqtt";
+  if (filter === "*mrtt") return sc === "mrtt";
   const awg = t ? targetType(t) === "awg" : ifaceIsAwg(iface);
   if (filter === "*awg") return awg && !sc;
-  if (filter === "*wg") return !awg && !sc;   // WDTT/csqtt own their own iface — never lump under WireGuard
+  if (filter === "*wg") return !awg && !sc;   // WDTT/csqtt/MRTT own their own iface — never lump under WireGuard
   return iface === filter;
 }
 
@@ -285,6 +301,12 @@ export function turnDown(tp) { return !!tp && (tp.running === false || turnLoopi
 // How long a loop has gone on, in whole minutes rounded UP — a loop caught in its first seconds reads "1 min", never
 // "0 min". The node card's sentence rounds the same way; an older node that sends no duration reads 1.
 export function turnLoopMins(tp) { return Math.max(1, Math.ceil(((tp && tp.flapping_for) || 0) / 60)); }
+
+// Is an MRTT instance up? This family is the ONE whose read-back reports liveness as a boolean `running` rather than
+// `active`, so the question is asked here — model.js is the single reader of `.running` (spa_turnhealth [3] holds that
+// invariant: `running` alone is never health, a crash-looping unit reads it between restarts). MRTT has no loop state,
+// so this is the plain flag; everything else that wants a verdict goes through turnDown/turnLooping as before.
+export const mrttRunning = m => !!(m && m.running === true);
 
 // ── ghost interfaces: lost AND keyless, so the identity cannot be restored — only recreated ──
 // Restore, so a brief blip is never called a ghost.
@@ -363,6 +385,18 @@ export function pendingCsqttPorts(node) {
   }
   return out;
 }
+// The MRTT twin of pendingCsqttPorts. MRTT binds ONE UDP port too (raw TUN, no internal WG port), and its record is
+// written the instant a create is accepted — so without this the very next suggestion (a second MRTT, a csqtt, a
+// turn-proxy) hands out the port this instance is about to take and the save then fails on a collision.
+export function pendingMrttPorts(node) {
+  const nrec = (Store.nodes || []).find(n => n.id === node) || {};
+  const out = [];
+  for (const m of Object.values(nrec.mrtt_cfg || {})) {
+    if (!m) continue;
+    const d = Number(String(m.listen || "").split(":").pop()); if (d) out.push(d);
+  }
+  return out;
+}
 export function suggestPort(node, kind, extra) {
   const snap = Store.stats[node] || {};
   const ifacePorts = Object.values(snap.interfaces || {}).map(b => Number((b.meta || {}).listen_port)).filter(Boolean)
@@ -374,7 +408,9 @@ export function suggestPort(node, kind, extra) {
   const wdttPorts = (snap.wdtt || []).flatMap(w => w ? [Number(String(w.listen || "").split(":").pop()), Number(w.wg_port)] : []).filter(Boolean);
   // csqtt instances (raw TUN) each claim ONE port — the DTLS listen — and, like WDTT, don't appear in snap.interfaces.
   const csqttPorts = (snap.csqtt || []).map(c => c ? Number(String(c.listen || "").split(":").pop()) : 0).filter(Boolean);
-  const used = new Set([...ifacePorts, ...turnPorts, ...wdttPorts, ...pendingWdttPorts(node), ...csqttPorts, ...pendingCsqttPorts(node), ...dialinPorts(node).map(x => x[1]), ...(extra || []).map(Number).filter(Boolean)]);   // extra = ports picked in-modal, not yet applied
+  // …and MRTT the same ONE UDP listen port (csqtt's sibling).
+  const mrttPorts = (snap.mrtt || []).map(m => m ? Number(String(m.listen || "").split(":").pop()) : 0).filter(Boolean);
+  const used = new Set([...ifacePorts, ...turnPorts, ...wdttPorts, ...pendingWdttPorts(node), ...csqttPorts, ...pendingCsqttPorts(node), ...mrttPorts, ...pendingMrttPorts(node), ...dialinPorts(node).map(x => x[1]), ...(extra || []).map(Number).filter(Boolean)]);   // extra = ports picked in-modal, not yet applied
   const mine = kind === "turn" ? turnPorts : ifacePorts;
   // Never hand out the UPSTREAM DEFAULTS. An unmanaged WDTT server binds 56000 (DTLS) + 56001 (internal WG) out
   // of the box and a stock WireGuard 51820, so suggesting one walks straight into a collision with something the
@@ -429,6 +465,10 @@ export function portHolder(node, port, own) {
     if (!c) continue;
     if (Number(String(c.listen || "").split(":").pop()) === p) return (c.iface || T("a csqtt proxy")) + T(" (CSQTT)");
   }
+  for (const m of (snap.mrtt || [])) {
+    if (!m) continue;
+    if (Number(String(m.listen || "").split(":").pop()) === p) return (m.iface || T("an MRTT proxy")) + T(" (MRTT)");
+  }
   for (const pt of pendingIf(node)) if (Number(pt.port) === p) return (pt.name || T("a pending interface"));
   for (const [x, q] of dialinPorts(node)) if (q === p) return T("the dial-in exit {v1}", { v1: x.label || x.device || "" });
   // WDTT instances the panel wants but the node has not started yet — named, so the inline error says which
@@ -445,6 +485,12 @@ export function portHolder(node, port, own) {
     if (!c) continue;
     if ((snap.csqtt || []).some(x => x && x.iface === ifn)) continue;   // already reported → handled above
     if (Number(String(c.listen || "").split(":").pop()) === p) return (ifn || T("a csqtt proxy")) + T(" (CSQTT, starting)");
+  }
+  // …and MRTT instances the panel wants but the node has not started yet.
+  for (const [ifn, m] of Object.entries(_nrec.mrtt_cfg || {})) {
+    if (!m) continue;
+    if ((snap.mrtt || []).some(x => x && x.iface === ifn)) continue;   // already reported → handled above
+    if (Number(String(m.listen || "").split(":").pop()) === p) return (ifn || T("an MRTT proxy")) + T(" (MRTT, starting)");
   }
   return null;
 }
@@ -499,6 +545,8 @@ export function fleetSubnets(skipNode, skipIface) {
     // csqtt raw-TUN subnets participate in the same fleet-unique check (mesh routes by subnet). tun_addr is the
     // server address (10.X.0.1/24); subnetsOverlap masks to the prefix, so passing the .1 form is fine.
     for (const c of ((Store.stats[nid] || {}).csqtt || [])) { if (!c || !c.iface || (nid === skipNode && c.iface === skipIface)) continue; if (c.tun_addr) out.push({ node: nid, iface: c.iface, subnet: c.tun_addr }); }
+    // MRTT reports the same tun_addr shape (the server address, 10.X.0.1/24) and must take part in the fleet-unique check.
+    for (const m of ((Store.stats[nid] || {}).mrtt || [])) { if (!m || !m.iface || (nid === skipNode && m.iface === skipIface)) continue; if (m.tun_addr) out.push({ node: nid, iface: m.iface, subnet: m.tun_addr }); }
   }
   // csqtt instances the panel wants but the node hasn't reported yet (csqtt_cfg not in snap) — so a subnet suggested
   // moments after creating one, or a second back-to-back create, doesn't re-offer a subnet that's about to be taken.
@@ -508,6 +556,12 @@ export function fleetSubnets(skipNode, skipIface) {
     for (const [ifn, c] of Object.entries(nrec.csqtt_cfg || {})) {
       if (!c || reported.has(ifn) || (nid === skipNode && ifn === skipIface)) continue;
       if (c.tun_addr) out.push({ node: nid, iface: ifn, subnet: c.tun_addr });
+    }
+    // …and MRTT's, so two back-to-back creates cannot be handed the same subnet.
+    const mreported = new Set(((Store.stats[nid] || {}).mrtt || []).map(m => m && m.iface).filter(Boolean));
+    for (const [ifn, m] of Object.entries(nrec.mrtt_cfg || {})) {
+      if (!m || mreported.has(ifn) || (nid === skipNode && ifn === skipIface)) continue;
+      if (m.tun_addr) out.push({ node: nid, iface: ifn, subnet: m.tun_addr });
     }
   }
   return out;
@@ -566,6 +620,25 @@ export function nextCsqttName(node) {
   for (let i = 1; i < 10000; i++) if (!used.has("csqtt" + i)) return "csqtt" + i;   // csqtt0-9999; start at 1
   return "csqtt1";
 }
+// The MRTT suggestion. Its name is free-form on the node, so this only has to propose SOMETHING free: the panel's own
+// `mrtt<N>` (which util.js's isMrttIface recognises), skipping every namespace the node might already hold — including
+// the two other self-contained kinds' records, since all three share one interface namespace.
+export function nextMrttName(node) {
+  const nrec = (Store.nodes || []).find(n => n.id === node) || {};
+  const stats = Store.stats[node] || {};
+  const used = new Set([...Object.keys(nrec.mrtt_cfg || {}),
+                        ...(stats.mrtt || []).map(m => m && m.iface),
+                        ...Object.keys(nrec.wdtt_cfg || {}), ...(stats.wdtt || []).map(w => w && w.iface),
+                        ...Object.keys(nrec.csqtt_cfg || {}), ...(stats.csqtt || []).map(c => c && c.iface),
+                        // FOREIGN MRTT servers the node found — creating onto one of their names is refused by the
+                        // panel ("an MRTT server this panel doesn't manage already holds it"), so never suggest it.
+                        ...(nrec.mrtt_candidates || []).map(m => m && m.iface),
+                        ...Object.keys(Store.describe[node] || {}),
+                        ...Object.keys(nrec.missing_ifaces || {}), ...Object.keys(nrec.ghost_ifaces || {}),
+                        ...(nrec.iface_candidates || []).map(c => c && c.name)].filter(Boolean));
+  for (let i = 1; i < 10000; i++) if (!used.has("mrtt" + i)) return "mrtt" + i;
+  return "mrtt1";
+}
 
 // Why a name can't be a NEW self-contained instance on this node, or "". Mirrors the server's
 // turn_iface_name_error. Creation used to demand `wdtt<N>` / `csqtt<N>`; that pattern was never the node's
@@ -577,8 +650,12 @@ export function turnIfaceNameError(node, name, kind) {
     return T("Name: letters, digits, - and _ (max 15, starting with a letter or digit).");
   if (/^swg_/.test(nm)) return T("Names starting with swg_ are reserved for system mesh links.");
   const nrec = (Store.nodes || []).find(n => n.id === node) || {};
-  const other = kind === "wdtt" ? "csqtt" : "wdtt";
-  if ((nrec[other + "_cfg"] || {})[nm]) return T("{v1} is already a {v2} instance on this node.", { v1: nm, v2: other.toUpperCase() });
+  // ONE NAME, ONE INSTANCE — across every self-contained family, which is the node's own rule (turn_iface_name_error
+  // checks all three, not just the one this call is not).
+  for (const other of SELF_CONTAINED_KINDS) {
+    if (other === kind) continue;
+    if ((nrec[other + "_cfg"] || {})[nm]) return T("{v1} is already a {v2} instance on this node.", { v1: nm, v2: other.toUpperCase() });
+  }
   if ((nrec[kind + "_cfg"] || {})[nm]) return "";                     // editing one we already manage
   if ((Store.describe[node] || {})[nm]) return T("{v1} is already a WireGuard interface on this node.", { v1: nm });
   return "";
@@ -594,7 +671,7 @@ export function peerSubSources(peer) {
   for (const t of (peer && peer.targets) || []) {
     const ty = targetType(t);
     if (!out.includes(ty)) out.push(ty);
-    if (ty === "wdtt" || ty === "csqtt" || out.includes("turn")) continue;
+    if (ty === "wdtt" || ty === "csqtt" || ty === "mrtt" || out.includes("turn")) continue;
     if (turnProxiesFor(t.node, t.iface).length) out.push("turn");
   }
   return SUB_SOURCES.filter(s => out.includes(s));

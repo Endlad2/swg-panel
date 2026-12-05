@@ -1289,6 +1289,7 @@ export function UserEditCard({ user, done }) {
 export function TargetCard(props) {
   const tt = targetType(props.t);
   return tt === "csqtt" ? html`<${TargetCardCsqtt} ...${props}/>`
+       : tt === "mrtt" ? html`<${TargetCardMrtt} ...${props}/>`
        : tt === "wdtt" ? html`<${TargetCardWdtt} ...${props}/>`
        : html`<${TargetCardWg} ...${props}/>`;
 }
@@ -1357,6 +1358,19 @@ export function csqttArtInput(peer, t) {
   // Raw VK inputs — csqttArtifact strips/dedupes/caps them into the link's `hashes` (one place, shared with the sub page).
   return { host, port, password: peer.csqtt_password || "", vk_hash: peer.vk_hash || "", vk_links: userVkLinks(user) || [],
            line: rb.line || "" };   // the line the server RUNS: 2.5 takes a sealed link (+ a QR), 2.1 the plain one
+}
+// The dial-in facts an MRTT client needs, from the node read-back (listen / DNS) + the panel-owned per-peer password.
+// There is no link format and no catalog entry for this family, so there is no artifact to encode — this feeds the
+// credential card directly, on the same fallback ladder wdttArtInput/csqttArtInput use for the host.
+export function mrttArtInput(peer, t) {
+  const rb = ((Store.stats[t.node] || {}).mrtt || []).find(m => m && m.iface === t.iface) || {};
+  const nrec = (Store.nodes || []).find(n => n.id === t.node) || {};
+  const _lh = ipOf(rb.listen || "");
+  const _pub = (((Store.stats[t.node] || {}).node_ips) || []).find(ip => ip && !/^(0\.|10\.|127\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(ip)) || "";
+  return { host: (_lh && _lh !== "0.0.0.0" ? _lh : "") || (nrec.endpoint_host || "").trim() || _pub,   // bind wins (see above); never 0.0.0.0 — a dead address
+           port: String(rb.listen || "").split(":").pop() || "56010",
+           dns: rb.dns || (((nrec.mrtt_cfg || {})[t.iface] || {}).dns || "8.8.8.8"),
+           password: peer.mrtt_password || "" };
 }
 // One client's link, by its catalog id: the encoder decides. csqtt apps take the csqtt:// link; anton48's iOS
 // VK TURN Proxy is handed its own vkturnproxy:// one, because it reads only the first VK hash of a csqtt:// link.
@@ -1431,6 +1445,36 @@ export function TargetCardCsqtt({ peer: peerProp, t, bare, primary, head }) {
       <button class="btn btn-mini" onClick=${() => copy(uri, T("csqtt link copied"))}><${Ic} i="copy"/> ${T("Copy")}</button>
       ${clientIds.length > 1 ? html`<button class="btn btn-mini" onClick=${() => pushModal(html`<${WdttConfigSheet} peer=${peer} t=${t} kind="csqtt"/>`)}><${Ic} i="dots"/> ${T("Alternatives")}</button>` : null}
     </div>` : null}
+  </div>`;
+}
+// An MRTT deployment: keyless like csqtt (the server mints the client address on connect and the credential is a
+// panel-owned password), but this family has NO client link — the panel emits no artifact for it and the catalog has
+// no MRTT app — so the card shows the CREDENTIAL itself beside where to dial. Read-only + copy, the affordances a
+// link card gets, so the operator can hand the same facts over without opening anything else.
+export function TargetCardMrtt({ peer: peerProp, t, bare, primary, head }) {
+  useStore();
+  const peer = Store.recon.peers.find(p => p.id === peerProp.id) || peerProp;   // LIVE peer → current mrtt_password (a re-mint would else leave a stale card)
+  const lt = (((Store.recon.peers.find(p => p.id === peer.id) || {}).targets) || []).find(d => d.node === t.node && d.iface === t.iface) || t;
+  const col = Store.nodeColor(t.node); const dnode = Store.nodeName(t.node);
+  const inp = mrttArtInput(peer, t);
+  const pw = inp.password;
+  return html`<div class="deploy deploy-mrtt">
+    ${head || html`<div class="deploy-head"><div class="nmwrap"><a class="nm nmlink" style=${"color:" + col} onClick=${() => { closeModal(); go("#/node/" + encodeURIComponent(t.node)); }}>${dnode}</a></div><${Tag} kind="mrtt" label=${t.iface}/><span class="grow"></span><${Badge} s=${lt.status}/></div>`}
+    <div class="deploy-body deploy-body-stack">
+      ${primary === "backup" ? html`<span class="qr-primary qr-backup">${T("Backup")}</span>`
+        : primary ? html`<span class="qr-primary">${T("Primary")}</span>` : null}
+      <div class="field"><label>${T("Access password")}</label>
+        <div class="ipk-field"><span class="ipk-val mono" style="text-align:left">${pw || "—"}</span>
+          <button class="copybtn" title=${T("Copy")} onClick=${() => copy(pw, T("Password copied"))}><${Ic} i="copy"/></button></div></div>
+      ${bare ? null : html`<div class="dmeta">
+        <div class="row"><span class="k">${T("row|kind")}</span><span class="vv">${T("mrtt · keyless (server-minted address)")}</span></div>
+        <div class="row"><span class="k">${T("row|endpoint")}</span><span class="vv">${inp.host || "—"}:${inp.port}</span></div>
+        <div class="row"><span class="k">DNS</span><span class="vv">${inp.dns || "—"}</span></div>
+        <div class="row"><span class="k">${T("row|address")}</span><span class="vv">${lt.ip || "—"}<span class="faint" style="text-transform:none;letter-spacing:0"> ${T("— assigned on first connect")}</span></span></div>
+        <div class="row"><span class="k">${T("row|status")}</span><span class="vv"><${Badge} s=${lt.status}/></span></div>
+      </div>`}
+    </div>
+    ${!pw ? html`<div class="hint vk-note">${T("No access password on this peer yet — it is minted when an MRTT target is added to a peer, so re-add this target to get one.")}</div>` : null}
   </div>`;
 }
 // The clients a WDTT fork can drive (catalog ids the SPA knows) + one client's encoded artifact.

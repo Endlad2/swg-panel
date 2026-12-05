@@ -278,7 +278,8 @@ check("[12] …and is skipped while the foreign server's own card still shows th
       cm12.includes(".filter(([ifn]) => !csqttIfaces.some(c => c.iface === ifn) && !pending.includes(ifn)\n                             && !(_cAdopting.has(ifn) && (nrec.csqtt_candidates || []).some(c => c && c.iface === ifn)))"));
 check("[12] …the set it reads is the panel's csqtt_adopting", NSRC.includes("const _cAdopting = new Set(nrec.csqtt_adopting || []);"));
 check("[12] the server's page reads the csqtt take-over list (adopting wins over missing)",
-      ISRC.includes("const adopting = ((isCsq ? nrec.csqtt_adopting : nrec.wdtt_adopting) || []).includes(iface);")
+      // the branch is three-way since MRTT joined the page: each kind reads its OWN adopting list (MRTT has none)
+      ISRC.includes("const adopting = ((isCsq ? nrec.csqtt_adopting : isMrtt ? nrec.mrtt_adopting : nrec.wdtt_adopting) || []).includes(iface);")
       && ISRC.includes("const awaiting = !adopting && (!!w.await_restore || !!missing);"));
 check("[12] …and a take-over's failed attempt is not \"never created\" with a live Remove", ISRC.includes("  const never = !adopting && !!missing && !!failErr"));
 check("[12] …it says why it failed and how it ends, in the take-over notice itself (the node's error, the 5-minute give-up)",

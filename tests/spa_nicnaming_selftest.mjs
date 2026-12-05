@@ -28,9 +28,10 @@
 import { spa, check, done } from "./spa_env.mjs";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PERTURB = process.argv.includes("--perturb");
-const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
+const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));   // fileURLToPath: a .pathname is percent-encoded (see spa_env.mjs)
 
 // The perturbation is applied to a COPY of the module, imported instead of the real one — the labels live
 // inside a component and a builder, with no seam to monkey-patch. Both anchors asserted, or the run tests

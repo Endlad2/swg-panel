@@ -89,12 +89,16 @@ export function useStableOrder(targets) {
 // first; ask that (or targetType, for a roster target) instead of reaching for these directly.
 export const isWdttIface = (name) => /^wdtt\d{1,3}$/.test(String(name));   // mirrors the node's _WDTT_IFACE_RE
 export const isCsqttIface = (name) => /^csqtt\d{1,4}$/.test(String(name));   // mirrors the node's _CSQTT_NAME_RE
-export const isSelfContainedIface = (name) => isWdttIface(name) || isCsqttIface(name);   // WDTT + csqtt own their own interface (keyless, not a WG target)
+// MRTT has no compile-in name: the node takes any free-form name (_MRTT_IFACE_RE, same alphabet as an iface name), so
+// this recognises only what the PANEL mints (model.js nextMrttName's `mrtt<N>`). A foreign instance is classified by
+// the fleet (scKindByName), never by this.
+export const isMrttIface = (name) => /^mrtt\d{1,4}$/.test(String(name));
+export const isSelfContainedIface = (name) => isWdttIface(name) || isCsqttIface(name) || isMrttIface(name);   // WDTT + csqtt + MRTT own their own interface (keyless, not a WG target)
 // The self-contained turn-family KINDS: they own their interface, mint the client address on connect, and carry a
 // panel-owned access password instead of a browser keypair. ONE source of truth — every shared gate reads these,
 // so adding the next such kind is a single edit here, not a hunt through every filter/colour/vault/picker site.
-export const SELF_CONTAINED_KINDS = ["wdtt", "csqtt"];
-export const isSelfContainedKind = (kind) => kind === "wdtt" || kind === "csqtt";
+export const SELF_CONTAINED_KINDS = ["wdtt", "csqtt", "mrtt"];
+export const isSelfContainedKind = (kind) => kind === "wdtt" || kind === "csqtt" || kind === "mrtt";
 export function ipOf(hostport) { if (!hostport) return ""; const s = String(hostport); return s[0] === "[" ? s.slice(1, s.indexOf("]")) : s.split(":")[0]; }
 export const listenAddr = (host, port) => (port ? ((host ? host : "0.0.0.0") + ":" + port) : "\u2014");
 

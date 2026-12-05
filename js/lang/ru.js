@@ -5801,6 +5801,52 @@ export const STR = {
   "A peer has to publish at least one kind of config — keep one selected.":
     "Пир должен публиковать хотя бы один вид конфига — оставьте один выбранным.",
 
+  // ── MRTT (Endlad2/MRTT — csqtt's sibling: raw-TUN through VK/MAX call TURN servers) ──
+  // The family has ONE pinned release and no forks, so nothing here names a version line; product name MRTT stays as is.
+  "an MRTT proxy": "прокси MRTT",
+  " (MRTT)": " (MRTT)",
+  " (MRTT, starting)": " (MRTT, запускается)",
+  "MRTT server updated — the node applies it on its next sync.":
+    "Сервер MRTT обновлён — нода применит изменения на следующей синхронизации.",
+  "This panel holds no record of this MRTT server, though the node still has it — so nothing starts it and its users aren't in the roster. Open it to see what the node runs.":
+    "У панели нет записи об этом сервере MRTT, хотя нода его держит — поэтому его ничто не запускает, а его пользователей нет в реестре. Откройте его, чтобы увидеть, что запущено на ноде.",
+  "Remove this MRTT server and disconnect its peers": "Удалить этот сервер MRTT и отключить его пиров",
+  "This node isn't reporting this server — it's gone from the box (a rebuild, or a node running an older build).":
+    "Нода не отчитывается об этом сервере — его нет на машине (пересборка или нода на более старой сборке).",
+  "MRTT server removed — the node tears it down on its next sync.":
+    "Сервер MRTT удалён — нода снесёт его на следующей синхронизации.",
+  "Delete MRTT server · {v1}": "Удалить сервер MRTT · {v1}",
+  "Edit MRTT interface · {v1}": "Изменить интерфейс MRTT · {v1}",
+  "Edit MRTT server · {v1}": "Изменить сервер MRTT · {v1}",
+  "Open the MRTT server — details and settings": "Открыть сервер MRTT — детали и настройки",
+  "MRTT's pinned release": "Закреплённый выпуск MRTT",
+  "MRTT needs a tunnel subnet between /16 and /24, e.g. 10.66.72.0/24.":
+    "MRTT нужна подсеть туннеля от /16 до /24, например 10.66.72.0/24.",
+  "MRTT assigns the address on connect": "Адрес назначает MRTT при подключении",
+  "mrtt · keyless (server-minted address)": "mrtt · без ключей (адрес выдаёт сервер)",
+  "Access password": "Пароль доступа",
+  "Access passwords": "Пароли доступа",
+  "Password copied": "Пароль скопирован",
+  "No access password on this peer yet — it is minted when an MRTT target is added to a peer, so re-add this target to get one.":
+    "У этого пира ещё нет пароля доступа — он выпускается при добавлении MRTT-цели, поэтому добавьте её заново, чтобы получить пароль.",
+  "There is no access-password rotation for MRTT in this panel — remove the MRTT target and add it again to mint a fresh password.":
+    "В этой панели нет смены пароля доступа для MRTT — уберите MRTT-цель и добавьте её снова, чтобы выпустить новый пароль.",
+  "Changing the listen address or port restarts this server on the node — every client's dial address changes with it.":
+    "Смена адреса или порта приёма перезапускает сервер на ноде — адрес, по которому стучатся клиенты, меняется вместе с ней.",
+  "Comma-separated IPv4 addresses · blank = no DNS": "IPv4 через запятую · пусто = без DNS",
+  "Comma-separated IPv4 addresses · blank = the server's default (8.8.8.8)":
+    "IPv4 через запятую · пусто = умолчание сервера (8.8.8.8)",
+  "DNS must be IPv4 addresses — {v1} is not one a phone can use.":
+    "DNS должен быть IPv4-адресами — {v1} телефон использовать не сможет.",
+  "Extra command-line flags for this server": "Дополнительные флаги командной строки для этого сервера",
+  "removing…": "удаляем…",
+  "*MRTT* owns its own raw-IP tunnel *({iface} · {addr})* and mints each user's address on connect.":
+    "*MRTT* владеет своим raw-IP туннелем *({iface} · {addr})* и выдаёт адрес каждому пользователю при подключении.",
+  "This removes the *{iface}* MRTT server and *unassigns + deletes* every peer on it — their credential is a password on this server, so it means nothing once the server is gone. Type *{iface}* to confirm.":
+    "Это удалит сервер MRTT *{iface}* и *отвяжет и удалит* всех его пиров — их учётные данные это пароль на этом сервере, а без сервера он ничего не значит. Введите *{iface}* для подтверждения.",
+  "It has no escrowed identity to restore: its access passwords live in the roster, so the node builds the server back from this record on its next sync.":
+    "У него нет отложенной в хранилище личности для восстановления: пароли доступа живут в реестре, поэтому нода соберёт сервер заново из этой записи на следующей синхронизации.",
+
   "RAW-IP port — no WireGuard, no forward secrecy": "RAW-IP порт — без WireGuard, без прямой секретности",
   "This server is using port {v1} itself — move its listen or internal WG port before turning RAW on.":
     "Этот сервер сам занимает порт {v1} — сначала перенесите его порт приёма или внутренний порт WG, потом включайте RAW.",

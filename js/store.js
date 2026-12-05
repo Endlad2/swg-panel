@@ -248,6 +248,8 @@ export const api = {
   csqttVersions(q) { return this.get("/api/csqtt/versions?node=" + encodeURIComponent(q.node || "") + (q.iface ? "&iface=" + encodeURIComponent(q.iface) : "")); },   // our published csqtt builds (rollback targets) + any hold — per (node, version): the iface names the version, none = 2.1
   csqttVersion(b) { return this.post("/api/csqtt/version", b); },            // roll a node's csqtt to a build (ver) or release the hold (ver="")
   csqttSet(b) { return this.post("/api/csqtt/set", b); },                    // create/update a csqtt instance on a node (declarative)
+  mrttSet(b) { return this.post("/api/mrtt/set", b); },                      // create/update an MRTT instance on a node (declarative)
+  mrttRemove(b) { return this.post("/api/mrtt/remove", b); },                // remove an MRTT instance (the third family spells it "remove", not "delete")
   containerAdopt(b) { return this.post("/api/container/adopt", b); },   // take a wg/awg server over from another container (Amnezia)
   csqttAdopt(b) { return this.post("/api/csqtt/adopt", b); },                // adopt a FOREIGN csqtt server (its users come across)
   csqttDelete(b) { return this.post("/api/csqtt/delete", b); },              // remove a csqtt instance
@@ -521,11 +523,12 @@ export const Store = {
     // Forwards-to pickers exclude wdtt* (their own filter), since a -connect fork can't front a WDTT interface.
     return !!m.system || String(iface).startsWith(pfx) || String(iface).startsWith("swg_");
   },
-  userIfacesOf(node) {   // wg/awg from describe + WDTT + csqtt ifaces (self-contained kinds own their iface, absent from describe → pulled from the readback)
+  userIfacesOf(node) {   // wg/awg from describe + WDTT + csqtt + MRTT ifaces (self-contained kinds own their iface, absent from describe → pulled from the readback)
     const base = this.ifacesOf(node).filter(i => !this.ifaceIsSystem(node, i));
     const wd = ((this.stats[node] || {}).wdtt || []).map(w => w && w.iface).filter(Boolean);
     const cs = ((this.stats[node] || {}).csqtt || []).map(c => c && c.iface).filter(Boolean);
-    return Array.from(new Set([...base, ...wd, ...cs]));
+    const mr = ((this.stats[node] || {}).mrtt || []).map(m => m && m.iface).filter(Boolean);   // MRTT is peer-bearing too
+    return Array.from(new Set([...base, ...wd, ...cs, ...mr]));
   },
   peer(id) { return this.recon.peers.find(p => p.id === id); },
   user(id) { return this.recon.users.find(u => u.id === id); },

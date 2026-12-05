@@ -12,10 +12,13 @@
  * a test that needs those belongs in a browser pass, not in a fake DOM that agrees with whatever it is told.
  */
 import { register } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
-export const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
+// ⚠️ fileURLToPath, not `.pathname`: a pathname is PERCENT-ENCODED, so a checkout under a directory with a space or a
+// non-ASCII character (this one holds "Рабочий стол") resolved to a %D0%A0… string that no module can be imported from
+// and every spa_* selftest failed before running a single check. fileURLToPath decodes it — identical for ASCII paths.
+export const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 process.env.SPA_ROOT = ROOT;
 
 // The browser surface the modules touch while being imported — no more than that, so a module that starts

@@ -53,7 +53,7 @@ def check(name, ok, detail=""):
 # Visible text that is the same in every language. Each group says why.
 ALLOWED_CHUNKS = {
     "product, protocol and parameter names": {
-        "AmneziaWG", "WireGuard", "WDTT", "CSQTT", "wdtt", "wg", "awg", "WG", "AWG 2.0", "AWG 3.1", "RAW", "VK", "QR",
+        "AmneziaWG", "WireGuard", "WDTT", "CSQTT", "MRTT", "wdtt", "wg", "awg", "WG", "AWG 2.0", "AWG 3.1", "RAW", "VK", "QR",
         "DNS", "MTU", "IP", "AS", "HeaderProtectionKey", "RandomTrailers", "nginx", "Caddy",
         "swg", "Panel",                                   # the brand, "swgPanel", split for its two colours
         "docker",                                         # the run-model tag beside a node's name (log budget table)
@@ -75,7 +75,7 @@ ALLOWED_CHUNKS = {
     },
 }
 ALLOWED_VALUES = {
-    "type chips and product names": {"wg", "wg?", "awg", "awg?", "wdtt", "csqtt", "WDTT", "turn", "t", "raw TUN", "CLI",
+    "type chips and product names": {"wg", "wg?", "awg", "awg?", "wdtt", "csqtt", "WDTT", "MRTT", "turn", "t", "raw TUN", "CLI",
                                      "awg 3.1"},   # the phone's interface summary chip (S13)
     "values handed to a function, not rendered by the template": {
         "user",                                             # a noun for plural() / pluralWord()

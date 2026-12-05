@@ -23,8 +23,9 @@
 import { spa, check, done } from "./spa_env.mjs";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = path.resolve(new URL(".", import.meta.url).pathname, "..");
+const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));   // fileURLToPath: a .pathname is percent-encoded (see spa_env.mjs)
 
 const PERTURB = process.argv.includes("--perturb");
 const { cardAddrs, cardGateway, isCardName, EgressPicker } = await spa("routing.js");

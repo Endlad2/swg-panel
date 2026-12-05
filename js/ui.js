@@ -2140,7 +2140,7 @@ export const meshGenColor = g => ifaceColor(g === "wg" ? "wg" : g === "3.1" ? "a
 export function ifaceColor(type) {
   const t = (type || "").toLowerCase();
   const ov = (Store.panelSettings && Store.panelSettings.iface_colors) || {};
-  const k = t === "awg" ? "awg" : t === "awg3" ? "awg3" : t === "wdtt" ? "wdtt" : t === "csqtt" ? "csqtt" : "wg";   // WDTT + csqtt (keyless proxy targets) are operator-tunable too
+  const k = t === "awg" ? "awg" : t === "awg3" ? "awg3" : t === "wdtt" ? "wdtt" : t === "csqtt" ? "csqtt" : t === "mrtt" ? "mrtt" : "wg";   // WDTT + csqtt + MRTT (keyless proxy targets) are operator-tunable too
   return pickThemed(ov[k], IFACE_COLOR_DEFAULTS[k].dark, IFACE_COLOR_DEFAULTS[k].light);
 }
 // perceived brightness (0–1) of a #rrggbb / #rgb colour — used to pick a contrasting ink for text on the brand.
@@ -2155,8 +2155,8 @@ export function themeColor() {
 // faulty classes (they don't read a custom property, so like the turn tags they need an explicit rule).
 let _themeSig = null;
 export function applyThemeColors() {
-  const theme = themeColor(), wg = ifaceColor("wg"), awg = ifaceColor("awg"), awg3 = ifaceColor("awg3"), wdtt = ifaceColor("wdtt"), csqtt = ifaceColor("csqtt");
-  const sig = [resolvedTheme(), theme, wg, awg, awg3, wdtt, csqtt].join("|");
+  const theme = themeColor(), wg = ifaceColor("wg"), awg = ifaceColor("awg"), awg3 = ifaceColor("awg3"), wdtt = ifaceColor("wdtt"), csqtt = ifaceColor("csqtt"), mrtt = ifaceColor("mrtt");
+  const sig = [resolvedTheme(), theme, wg, awg, awg3, wdtt, csqtt, mrtt].join("|");
   if (sig === _themeSig) return;   // nothing changed since last poll → skip the DOM write
   _themeSig = sig;
   const de = document.documentElement, cm = (c, p, m) => "color-mix(in srgb, " + c + " " + p + "%, " + m + ")";
@@ -2175,11 +2175,13 @@ export function applyThemeColors() {
     ".iftype.awg,.tg-awg{background:" + cm(awg, 15, "transparent") + ";color:" + awg + "}" +
     ".iftype.wdtt,.tg-wdtt{background:" + cm(wdtt, 15, "transparent") + ";color:" + wdtt + "}" +
     ".iftype.csqtt,.tg-csqtt{background:" + cm(csqtt, 15, "transparent") + ";color:" + csqtt + "}" +
+    ".iftype.mrtt,.tg-mrtt{background:" + cm(mrtt, 15, "transparent") + ";color:" + mrtt + "}" +
     // the create-interface Protocol chips track the SAME configured type colours (selected state only)
     ".chip.c-wg.on{color:" + wg + ";border-color:" + wg + ";background:" + cm(wg, 15, "transparent") + "}" +
     ".chip.c-awg.on{color:" + awg + ";border-color:" + awg + ";background:" + cm(awg, 15, "transparent") + "}" +
     ".chip.c-wdtt.on{color:" + wdtt + ";border-color:" + wdtt + ";background:" + cm(wdtt, 15, "transparent") + "}" +
-    ".chip.c-csqtt.on{color:" + csqtt + ";border-color:" + csqtt + ";background:" + cm(csqtt, 15, "transparent") + "}";
+    ".chip.c-csqtt.on{color:" + csqtt + ";border-color:" + csqtt + ";background:" + cm(csqtt, 15, "transparent") + "}" +
+    ".chip.c-mrtt.on{color:" + mrtt + ";border-color:" + mrtt + ";background:" + cm(mrtt, 15, "transparent") + "}";
   applyFavicon(theme);
 }
 // Rebuild the browser-tab favicon (the indicator-LED mark) in the ACTIVE mode's accent colour, with a

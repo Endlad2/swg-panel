@@ -166,6 +166,8 @@ export function allTargets() {
       if (!out.some(t => t.node === n.id && t.iface === iface)) out.push({ node: n.id, iface });
     for (const iface of Object.keys(n.csqtt_cfg || {}))
       if (!out.some(t => t.node === n.id && t.iface === iface)) out.push({ node: n.id, iface });
+    for (const iface of Object.keys(n.mrtt_cfg || {}))
+      if (!out.some(t => t.node === n.id && t.iface === iface)) out.push({ node: n.id, iface });
   }
   return out;
 }
@@ -250,6 +252,7 @@ export function TargetPicker({ prefill, exclude, onChange, initial, pubPeer }) {
     if (sel[k]) setSel(s => { const n = { ...s }; delete n[k]; return n; });
     else if (iTypeOf(node, iface) === "wdtt") setSel(s => ({ ...s, [k]: { node, iface, ip: "", wdtt: true } }));   // WDTT mints the client IP on connect — no address to pick
     else if (iTypeOf(node, iface) === "csqtt") setSel(s => ({ ...s, [k]: { node, iface, ip: "", csqtt: true } }));   // csqtt mints the address on connect too
+    else if (iTypeOf(node, iface) === "mrtt") setSel(s => ({ ...s, [k]: { node, iface, ip: "", mrtt: true } }));    // …and so does MRTT
     else allocIp(node, iface);
   };
   const setIp = (k, v) => setSel(s => s[k] ? { ...s, [k]: { ...s[k], ip: v } } : s);
@@ -267,6 +270,7 @@ export function TargetPicker({ prefill, exclude, onChange, initial, pubPeer }) {
     if (prefill && prefill.node && prefill.iface) {
       if (iTypeOf(prefill.node, prefill.iface) === "wdtt") setSel({ [tkey(prefill.node, prefill.iface)]: { node: prefill.node, iface: prefill.iface, ip: "", wdtt: true } });   // WDTT: select without allocating an address
       else if (iTypeOf(prefill.node, prefill.iface) === "csqtt") setSel({ [tkey(prefill.node, prefill.iface)]: { node: prefill.node, iface: prefill.iface, ip: "", csqtt: true } });
+      else if (iTypeOf(prefill.node, prefill.iface) === "mrtt") setSel({ [tkey(prefill.node, prefill.iface)]: { node: prefill.node, iface: prefill.iface, ip: "", mrtt: true } });
       else allocIp(prefill.node, prefill.iface);
     } else if (prefill && prefill.node) targets.filter(t => t.node === prefill.node).slice(0, 1).forEach(t => allocIp(t.node, t.iface));
   }, [all]);
@@ -291,7 +295,7 @@ export function TargetPicker({ prefill, exclude, onChange, initial, pubPeer }) {
         <span class="tp">${t.iface}</span>
         ${t.missing ? html`<span class="topt-missing" title=${T("This interface is gone from the node — uncheck to remove this deployment from the peer")}>${T("tag|missing")}</span>` : null}</label>
       <div class="topt-right hasprim">
-        ${(pubPeer && pubHave.has(k)) ? html`<${PubTag} peer=${pubPeer} src=${ity} label=${ity} gen3=${tgt3(t)}/>` : html`<${Tag} kind=${ity} label=${ity} gen3=${tgt3(t)}/>`}
+        ${(pubPeer && pubHave.has(k) && ity !== "mrtt") ? html`<${PubTag} peer=${pubPeer} src=${ity} label=${ity} gen3=${tgt3(t)}/>` : html`<${Tag} kind=${ity} label=${ity} gen3=${tgt3(t)}/>`}
         ${t.missing ? null : html`<${TargetFrontBadge} node=${t.node} iface=${t.iface} peer=${(pubPeer && pubHave.has(k)) ? pubPeer : null}/>`}
         ${(s && (s.wdtt || s.csqtt || isSelfContainedKind(ity)))
           // `ity` (the interface's real type), not just the flag set when a row is TOGGLED: an already-deployed
@@ -392,7 +396,7 @@ export function CreatePeerSheet({ prefill }) {
   // the address on connect, and the panel-owned access password is its whole credential). The client-config
   // fields that used to sit at the bottom of this sheet now live behind each wg/awg row's gear — see
   // TargetSettingsSheet for why a peer that may not be wholly WireGuard can't have one shared block.
-  const kindFor = t => (t.wdtt ? "wdtt" : t.csqtt ? "csqtt" : iTypeOf(t.node, t.iface));
+  const kindFor = t => (t.wdtt ? "wdtt" : t.csqtt ? "csqtt" : t.mrtt ? "mrtt" : iTypeOf(t.node, t.iface));
   const keyed = chosen.filter(t => !isSelfContainedKind(kindFor(t)));
 
   const validate = () => {
@@ -503,7 +507,7 @@ export function AddTargetSheet({ peer, back, child }) {
   const ipChanged = chosen.filter(c => haveKeys.has(tkey(c.node, c.iface)) && c.ip && String(c.ip).split("/")[0] !== origIp[tkey(c.node, c.iface)]);  // existing whose address was edited
   // A peer may now hold a mix of kinds, so a newly-ticked row is only asked for an address when its interface
   // HAS one to give — a wdtt/csqtt server mints the client address on connect.
-  const kindFor = c => (c.wdtt ? "wdtt" : c.csqtt ? "csqtt" : iTypeOf(c.node, c.iface));
+  const kindFor = c => (c.wdtt ? "wdtt" : c.csqtt ? "csqtt" : c.mrtt ? "mrtt" : iTypeOf(c.node, c.iface));
   const needsIp = c => !isSelfContainedKind(kindFor(c));
   const badIp = added.concat(ipChanged).filter(needsIp).some(c => !c.ip || !V.ipv4(String(c.ip).split("/")[0]));
   const nochange = !added.length && !removed.length && !ipChanged.length;
@@ -925,7 +929,12 @@ export function EditPeerSheet({ peer, focus, done, flash, child }) {
   const { hasWdtt, hasCsqtt, hasKeyed } = rotateParts(peer);   // the live peer's, one copy with the phone's Rotate (review F72)
   const isKeyless = !hasKeyed;   // EVERY deployment is self-contained: panel-owned password, no browser keypair
   const isWdttPeer = hasWdtt, isCsqttPeer = hasCsqtt;   // (rotate-link wording below)
+  // ⚠️ NOTHING TO ROTATE. MRTT is keyless like csqtt but the panel serves no rotate endpoint for that family
+  // (/api/mrtt/set and /api/mrtt/remove only), so an MRTT-only peer must not fall into the keyless branch below —
+  // that branch calls the WDTT rotate and would mint an unrelated password the peer's targets never use.
+  const rotNone = !hasKeyed && !hasCsqtt && !hasWdtt;
   const rotate = () => {
+    if (rotNone) return toast(T("There is no access-password rotation for MRTT in this panel — remove the MRTT target and add it again to mint a fresh password."), "err");
     // A MIXED peer holds several independent credentials — a keypair for its wg/awg deployments and one access
     // password per keyless kind — so rotating it means rotating all of them, cumulatively (the same shape the
     // bulk rotate in peer-actions.js uses). The single-kind cases below are what that reduces to.
@@ -1012,7 +1021,7 @@ export function EditPeerSheet({ peer, focus, done, flash, child }) {
       ? html`<button class="btn btn-ghost restore" onClick=${() => confirmRestoreDeployment(_rp, _fixT)}><${Ic} i="refresh"/> ${T("Restore interface")}</button>`
       : (_fixT && _fixT.correctable)
         ? html`<button class="btn btn-ghost correct" onClick=${() => confirmCorrectDeployment(_rp, _fixT)}><${Ic} i="check"/> ${T("Fix address")}</button>`
-        : html`<button class="btn btn-ghost m-rotate" disabled=${rotating} onClick=${rotate}><${Ic} i="key"/> ${
+        : html`<button class="btn btn-ghost m-rotate" disabled=${rotating || rotNone} title=${rotNone ? T("There is no access-password rotation for MRTT in this panel — remove the MRTT target and add it again to mint a fresh password.") : ""} onClick=${rotate}><${Ic} i="key"/> ${
             (hasKeyed && (hasWdtt || hasCsqtt)) ? (rotating ? T("Rotating credentials…") : T("Rotate credentials"))
             : isKeyless ? (rotating ? T("Rotating link…") : T("Rotate link"))
             : (rotating ? T("Rotating keys…") : T("Rotate keys"))}</button>`;
@@ -1084,10 +1093,10 @@ export function EditPeerSheet({ peer, focus, done, flash, child }) {
           <div class="topt-right hasprim">
             ${/* a phone has no hover for the star's title, so its word stays (MOBILE-PLAN hook 9) */""}
             <${RoleToggle} peer=${peer} t=${t} compact=${!isMobile()}/>
-            <${PubTag} peer=${live} src=${ity} label=${ity} dim=${!t.online} gen3=${tgt3(t)}/>
+            ${ity === "mrtt" ? html`<${Tag} kind=${ity} label=${ity} gen3=${tgt3(t)}/>` : html`<${PubTag} peer=${live} src=${ity} label=${ity} dim=${!t.online} gen3=${tgt3(t)}/>`}
             <${TargetFrontBadge} node=${t.node} iface=${t.iface} peer=${live}/>
             ${sc
-              ? html`<span class="topt-ip faint" title=${ity === "csqtt" ? T("csqtt assigns the address on connect") : T("WDTT assigns the address on connect")}>${T("val|auto IP")}</span>`
+              ? html`<span class="topt-ip faint" title=${ity === "csqtt" ? T("csqtt assigns the address on connect") : ity === "mrtt" ? T("MRTT assigns the address on connect") : T("WDTT assigns the address on connect")}>${T("val|auto IP")}</span>`
               : html`<input class=${"topt-ip " + (ipBadFor(t) ? "bad" : "")} value=${ips[k] || ""} onInput=${e => setIpFor(k, e.target.value)}/>`}
             ${(!sc && confs[k]) ? html`<${TargetGear} node=${t.node} iface=${t.iface} kind=${ity} opts=${topts[k]} onSave=${v => setOptsFor(k, v)}/>` : null}
           </div>
@@ -1578,7 +1587,7 @@ function NetworksSheet({ pid }) {
             A device deployed nowhere is on no interface, so it gets no peer-to-peer claim either (§11.2 F7). */""}
       <div class="hint">${(ts => ts.length > 0 && ts.every(t => {
           const nr = (Store.nodes || []).find(x => x.id === t.node) || {};
-          const c = (nr.wdtt_cfg || {})[t.iface] || (nr.csqtt_cfg || {})[t.iface];
+          const c = (nr.wdtt_cfg || {})[t.iface] || (nr.csqtt_cfg || {})[t.iface] || (nr.mrtt_cfg || {})[t.iface];
           // ⚠️ …and not for a PRIVATE device: on an Everyone interface every other device still reaches its neighbours, but
           // this one is reached only by its user's own devices, which is not what the claim below promises.
           return ((c ? c.reach : (Store.ifaceMeta(t.node, t.iface) || {}).reach) || "user") === "everyone"; }))(
