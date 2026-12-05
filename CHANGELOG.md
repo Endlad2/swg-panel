@@ -7,6 +7,12 @@ earlier releases predate the changelog — see the git history. · Русски�
 
 ### Added
 
+- **MRTT tunnels.** MRTT (github.com/Endlad2/MRTT) is a third managed server family next to WDTT and csqtt: it carries
+  a TUN through the TURN servers of VK and MAX calls. Create one under a node's interfaces the same way — `mrtt1`,
+  `mrtt2`, their own UDP port and `tun_addr` — and the node installs the binary from the panel's mirror, runs it
+  headless with `--desired`, and the panel owns NAT and the MSS clamp. Clients get a password from the roster like
+  csqtt's, so blocking, expiring and unblocking behave the same. The server is published for amd64 and arm64 only.
+
 - **MAX configs for ToTS.** `TOTS_MAX=1` (or `TOTS_MAX=1 bash lib/tots.sh` on an existing panel) enables the `max`
   provider: `POST /api/tots/configs/create` accepts `"provider":"max"` and nothing else. The MAX account *and* the
   group live on the client (its browser profile or WebView), so the panel stores no token and no chat id; a request
