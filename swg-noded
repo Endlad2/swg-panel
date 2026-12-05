@@ -1807,7 +1807,8 @@ def _attach_turn_src_ips(tp):
         sc_ports = []
         with contextlib.suppress(Exception):
             sc_ports = [str((v or {}).get("listen") or "").rsplit(":", 1)[-1]
-                        for v in list((_wdtt_load() or {}).values()) + list((_csqtt_load() or {}).values())]
+                        for v in (list((_wdtt_load() or {}).values()) + list((_csqtt_load() or {}).values())
+                                  + list((_mrtt_load() or {}).values()))]
         turn_ports = [str(t.get("listen") or "").rsplit(":", 1)[-1] for t in (tp or [])]
         allp = [p for p in (turn_ports + sc_ports) if p]
         if not allp:
@@ -2406,6 +2407,20 @@ def reconcile_egress(node_cfg, desired_ifaces, default_egress_ip=""):
         if changed:
             res["changed"] += 1
         client_devs.append(_cif)
+    # MRTT instances (raw-IP TUN, -no-nat like csqtt) → the node owns their egress MASQUERADE + FORWARD/MSS too.
+    # Same treatment as a csqtt instance: the subnet comes from the mrtt record (tun_addr).
+    for _mif, _minst in _mrtt_load().items():
+        _msub = _mrtt_subnet(_minst.get("tun_addr") or "")
+        if not _msub:
+            continue
+        _mdes = _egress_des((_minst.get("egress_ip") or "").strip(), _safe_wan(_minst.get("wan_iface"), ""),
+                            default_egress_ip, default_wan, _msub, rules)
+        changed, err = _snat_reconcile_rule("swg-egress:" + _mif, _msub, _mdes, rules)
+        if err:
+            res["errors"].append("egress " + _mif + ": " + err); continue
+        if changed:
+            res["changed"] += 1
+        client_devs.append(_mif)
     # FORWARD-accept (belt-and-suspenders — harmless under the usual ACCEPT policy, load-bearing under DROP) and — the
     # real value — a TCP-MSS clamp TOWARD each client tunnel, so a website's return packets can't exceed the 1280 tunnel
     # MTU and silently blackhole ("connects but pages time out"). Applied to ALL client tunnels (PostUp never wrote an
@@ -3886,6 +3901,8 @@ def _own_tunnel_devs(node_cfg=None):
                 own.add(raw[1])
     with contextlib.suppress(Exception):
         own.update(str(ifn) for ifn in (_csqtt_load() or {}))
+    with contextlib.suppress(Exception):
+        own.update(str(ifn) for ifn in (_mrtt_load() or {}))   # MRTT owns a raw TUN of the same shape
     own.update(str(x["device"]) for x in (_EXITS.get("list") or []) if isinstance(x, dict) and x.get("device"))
     own.update(str(x["dev"]) for x in (_DEVEXIT.get("list") or []) if isinstance(x, dict) and x.get("dev"))
     return own
@@ -4368,7 +4385,7 @@ def _reach_devices(node_cfg, names):
     ⚠️ HELD ACROSS A FAILED READ (§10.8 Round 3): a conf caught mid-rewrite would otherwise drop an interface for one pass —
     the table reloaded open, then closed again. What this process last read for a name stands in until it reads again."""
     import ipaddress
-    wd = cq = None
+    wd = cq = mq = None
     out = {}
     for name in names:
         addrs = []
@@ -4380,11 +4397,14 @@ def _reach_devices(node_cfg, names):
         else:
             wd = _wdtt_load() if wd is None else wd
             cq = _csqtt_load() if cq is None else cq
+            mq = _mrtt_load() if mq is None else mq
             if name in wd:
                 raw = _wdtt_raw(wd[name])
                 addrs = [(name, wd[name].get("wg_addr") or "")] + ([(raw[1], raw[2])] if raw else [])
             elif name in cq:
                 addrs = [(name, cq[name].get("tun_addr") or "")]
+            elif name in mq:
+                addrs = [(name, mq[name].get("tun_addr") or "")]
         devs = []
         for dev, a in addrs:
             with contextlib.suppress(ValueError, TypeError):
@@ -4407,7 +4427,7 @@ def _reach_skip_reason(node_cfg, name, devices):
     if name in (node_cfg.get("interfaces") or {}):
         a = _reach_conf_addr(node_cfg, name)
         return "mesh" if a and _iface_is_mesh(node_cfg, name, a) else "no_address"
-    return "no_address" if name in _wdtt_load() or name in _csqtt_load() else "not_here"
+    return "no_address" if name in _wdtt_load() or name in _csqtt_load() or name in _mrtt_load() else "not_here"
 
 
 def _reach_names(wire):
@@ -12469,6 +12489,9 @@ def _cascade_local_routes(node_cfg, _proc="/proc/net/route"):
     with contextlib.suppress(Exception):
         for ifn, inst in sorted((_csqtt_load() or {}).items()):
             want.append((_csqtt_subnet((inst or {}).get("tun_addr") or ""), str(ifn)))
+    with contextlib.suppress(Exception):
+        for ifn, inst in sorted((_mrtt_load() or {}).items()):
+            want.append((_mrtt_subnet((inst or {}).get("tun_addr") or ""), str(ifn)))
     try:
         with open(_proc) as f:
             rows = f.read().splitlines()[1:]
@@ -12824,7 +12847,8 @@ def reconcile_cascade(node_cfg, plan, smart=None, default_egress_ip="", panel_co
                         | {ifn for ifn, w in _wdtt_load().items() if _wdtt_subnet((w or {}).get("wg_addr") or "") in _smart_subs}
                         | {(_wdtt_raw(w) or ("", "", ""))[1] for w in _wdtt_load().values()
                            if _wdtt_raw(w) and _wdtt_subnet(_wdtt_raw(w)[2]) in _smart_subs}   # the RAW TUN of a smart-routed qWDTT instance — v6 must fail closed there too
-                        | {ifn for ifn, c in _csqtt_load().items() if _csqtt_subnet((c or {}).get("tun_addr") or "") in _smart_subs})) if _smart_subs else []
+                        | {ifn for ifn, c in _csqtt_load().items() if _csqtt_subnet((c or {}).get("tun_addr") or "") in _smart_subs}
+                        | {ifn for ifn, m in _mrtt_load().items() if _mrtt_subnet((m or {}).get("tun_addr") or "") in _smart_subs})) if _smart_subs else []
     # (The nft chain is built further down, once the name lists below are known: a shadow set is derived from them.)
     domains = dict((smart or {}).get("domains") or {})         # domain-tier bundles {cat:[domain]} → dnsmasq/sni/kernel-filled
     _dns_up = _dns_upstream((smart or {}).get("dns_upstream"))   # Force-DNS resolver's upstream (absent → the default)
@@ -15525,6 +15549,8 @@ def inet_managed_ifaces(node_cfg):
                 managed.add(_wraw[1])               # …and RAW's second TUN, which is a FIELD, not another key
     with contextlib.suppress(Exception):
         managed |= set((_csqtt_load() or {}).keys())   # csqtt (raw-IP TUN, --no-nat) — the node owns its egress, so it owns its counters
+    with contextlib.suppress(Exception):
+        managed |= set((_mrtt_load() or {}).keys())    # MRTT is the same kind of raw TUN, with the same -no-nat
     return sorted(managed)
 
 
@@ -16673,7 +16699,8 @@ def _wdtt_host_procs():
     installs its binary as `csqtt` (/usr/local/bin/csqtt), which contains neither, so a hand-installed csqtt eating
     a whole box was discarded here before the csqtt discriminator downstream ever saw it, and the panel reported
     the node as running nothing. Everything collected is classified downstream — _wdtt_procs drops csqtt via
-    _wdtt_is_server, _csqtt_procs keeps exactly it — so widening here cannot cross the two kinds."""
+    _wdtt_is_server, _csqtt_procs keeps exactly it, _mrtt_procs keeps exactly MRTT — so widening here cannot
+    cross the kinds. *mrtt* is the third family's own path (/opt/swg-mrtt/, .../mrtt/<iface>/server)."""
     now = time.time()
     if now - _WDTT_HOSTPROC["at"] < _WDTT_HOST_TTL:
         return _WDTT_HOSTPROC["rows"]
@@ -16689,12 +16716,12 @@ def _wdtt_host_procs():
     ok = False
     with contextlib.suppress(Exception):
         # NOT *server*: every server kind we look for names itself in its own path — ours live under
-        # .../wdtt/<iface>/server and .../csqtt/<iface>/server, a bare-metal install under /opt/swg-wdtt/, and the
-        # authors' upstream csqtt at /usr/local/bin/csqtt. A bare *server* added nothing and matched the whole box:
+        # .../wdtt/<iface>/server, .../csqtt/<iface>/server and .../mrtt/<iface>/server, a bare-metal install under
+        # /opt/swg-wdtt/, and the authors' upstream csqtt at /usr/local/bin/csqtt. A bare *server* added nothing and matched the whole box:
         # on a live node it returned fail2ban-server, both turn-proxies and swg-panel-server ITSELF, every one of
         # which then had to be carried back over the hop and thrown away downstream.
         cmd = ("for p in /proc/[0-9]*; do c=$p/cmdline; [ -r \"$c\" ] || continue; "
-               "case \"$(head -c 200 \"$c\" | tr '\\0' ' ')\" in *wdtt*|*csqtt*) "
+               "case \"$(head -c 200 \"$c\" | tr '\\0' ' ')\" in *wdtt*|*csqtt*|*mrtt*) "
                "printf '%s ' \"${p#/proc/}\"; base64 -w0 < \"$c\"; echo ;; esac; done; "
                # …and, in the same container, which WDTT config dirs hold an identity: wdtt_dormant probed each
                # of them with a helper of its own, four privileged containers per TTL on every docker node for
@@ -17827,6 +17854,8 @@ def iface_candidates(node_cfg):
     managed |= set(k for k, v in local_wdtt.items() if (v or {}).get("panel_managed"))
     with contextlib.suppress(Exception):
         managed |= set(_csqtt_load().keys())     # csqtt is a distinct managed kind — never a wg/awg/WDTT candidate
+    with contextlib.suppress(Exception):
+        managed |= set(_mrtt_load().keys())      # nor is an MRTT instance's TUN
     names_wdtt = set(k for k in local_wdtt if k not in managed)
     names = set(names_wdtt)                                  # unadopted local WDTT instances are candidates too
     for tool in (["wg"], ["awg"]):                           # kernel + any userspace socket the CLI can read
@@ -18548,6 +18577,7 @@ def _measured_ifaces(node_cfg):
         if _raw:
             out.append(_raw[1])
     out += list(_csqtt_load().keys())
+    out += list(_mrtt_load().keys())
     return [i for i in dict.fromkeys(out) if i and os.path.isdir("/sys/class/net/" + i)]
 
 
@@ -18556,7 +18586,7 @@ def _selfcontained_listeners():
     and a packet the server never read is lost the same way. Keyed by `service` so the panel looks them up
     exactly as it does a turn proxy."""
     out = []
-    for _src, _svc in ((_wdtt_load(), _wdtt_svc), (_csqtt_load(), _csqtt_svc)):
+    for _src, _svc in ((_wdtt_load(), _wdtt_svc), (_csqtt_load(), _csqtt_svc), (_mrtt_load(), _mrtt_svc)):
         for _if, _inst in (_src or {}).items():
             listen = ((_inst or {}).get("listen") or "").strip()
             if _if and ":" in listen:
@@ -18740,13 +18770,14 @@ def build_snapshot(node_cfg, online_max, last_samples, now=None):
     snap["csqtt"] = csqtt_snapshot()                  # csqtt instances (raw-TUN): active + per-password device/traffic + byte-delta online (no privkeys)
     snap["csqtt_lines"] = list(CSQTT_KNOWN_LINES)    # the csqtt lines this noded can run — the panel sends no other line here (docs/CSQTT-LINES-PLAN.md G1)
     snap["csqtt_ar_pw"] = 1                          # desired.json carries a password's own App routing (an exception) — the panel's card reads it
+    snap["mrtt"] = mrtt_snapshot()                    # MRTT instances (raw-TUN, csqtt's sibling): active + served-password count + TUN bytes
     # ⚠️ An instance WE hold that the panel does not claim. Nothing will ever start it: the node only runs
     # what the panel desires, and removals are explicit — so it sits installed, stopped and ownerless, while
     # the card reads "starting" for ever because our own record says it was not deliberately stopped. Seen on
     # a live node: a WDTT and a csqtt server, both disabled for three days, both still holding their users,
     # and the only offered action (Start) could not work because the panel had no record to submit. Say so,
     # and the panel can offer to reclaim it — with its users — instead of showing a server nobody owns.
-    for _fam in ("wdtt", "csqtt"):
+    for _fam in ("wdtt", "csqtt", "mrtt"):
         _cl = _CLAIMED.get(_fam)
         if _cl is None:                      # never had a valid reply → claim nothing about claims
             continue
@@ -18755,7 +18786,7 @@ def build_snapshot(node_cfg, online_max, last_samples, now=None):
                 _e["unclaimed"] = True
     with contextlib.suppress(Exception):              # VK-relay src-IPs for the self-contained turn servers (capture ensured in _attach_turn_src_ips, above)
         _cmap = _turn_peer_ips()
-        for _x in (snap.get("wdtt") or []) + (snap.get("csqtt") or []):
+        for _x in (snap.get("wdtt") or []) + (snap.get("csqtt") or []) + (snap.get("mrtt") or []):
             if not _x:
                 continue
             _lp = str(_x.get("listen") or "").rsplit(":", 1)[-1]
@@ -19456,6 +19487,7 @@ def _inventory_now(node_cfg):
         else:
             inv["units"] = sorted([_wdtt_svc(i) for i in (_wdtt_load() or {})]
                                   + [_csqtt_svc(i) for i in (_csqtt_load() or {})]
+                                  + [_mrtt_svc(i) for i in (_mrtt_load() or {})]
                                   + list(_turn))
     return inv
 
@@ -19713,6 +19745,8 @@ def selfheal_ifaces(node_cfg, desired_ifaces, owned=None):
         owned |= set(_wdtt_load() or {})          # a WDTT server owns its interface — not ours to adopt
     with contextlib.suppress(Exception):
         owned |= set(_csqtt_load() or {})         # nor a csqtt server's raw TUN
+    with contextlib.suppress(Exception):
+        owned |= set(_mrtt_load() or {})          # nor an MRTT one
     with contextlib.suppress(Exception):
         for _pid, _fl in _wdtt_procs():           # including a FOREIGN server's, which writes no record here
             owned.add(_wdtt_iface_of(_fl))
@@ -20787,7 +20821,8 @@ def _unit_active(svc):
     does not exist reads "inactive" in both. A unit outside the pass's set, or a batch that could not be read, is asked
     on its own, as before. For the snapshot and the reconcilers' decisions only — a verify that waits for a unit to come
     up polls it fresh (_csqtt_verify, the install verifies). Bare metal and NixOS: a docker node asks its own children."""
-    units = sorted({_wdtt_svc(i) for i in (_wdtt_load() or {})} | {_csqtt_svc(i) for i in (_csqtt_load() or {})})
+    units = sorted({_wdtt_svc(i) for i in (_wdtt_load() or {})} | {_csqtt_svc(i) for i in (_csqtt_load() or {})}
+                   | {_mrtt_svc(i) for i in (_mrtt_load() or {})})
     if svc in units:
         states = _pass_cached("unit-state:" + " ".join(units), lambda: _unit_states(units))
         full = svc if svc.endswith(".service") else svc + ".service"
@@ -22048,6 +22083,26 @@ _CSQTT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,14}$")
 CSQTT_DEFAULT_IFACE = "csqtt1"
 CSQTT_DEFAULT_TUNADDR = "10.66.67.1/24"
 _CSQTT_LASTBYTES = {}                            # iface -> {pw: (up+down, at)} for byte-delta liveness (raw datapath has no wg handshake)
+
+# ── MRTT (Endlad2/MRTT) — the THIRD node-managed tunnel family, csqtt's sibling ───────────────────────────────
+# Raw-IP TUN, one UDP listen port, a -desired password file re-read on SIGHUP, -no-nat (the node owns NAT) and
+# -no-web (headless). It gets its own record / service names / reply channel for the same reason csqtt did: the
+# proven WDTT path is never threaded through a new kind. Unlike csqtt it has ONE build per arch — no version
+# LINES, no app routing, no adoption — so the whole family below is the csqtt one minus those three branches.
+# The panel and the bot are written against .ref/mrtt-panel-contract.md, so these names are frozen.
+# The record follows the run-model exactly like WDTT_RECORD/CSQTT_RECORD: on docker /etc is the container's own
+# ephemeral filesystem and only /var/lib/swg-noded is a mounted volume, so the NODE-OWNED owner password must
+# live in the persisted state dir or every container recreate would re-mint it silently.
+MRTT_RECORD = _shared_record("mrtt.json", "/etc/swg-agent/mrtt.json", "SWG_MRTT_RECORD")
+MRTT_ROOT = ("/var/lib/swg-noded/mrtt" if NODE_KIND == "docker"
+             else "/opt/swg-mrtt")                # per-instance: <root>/<iface>/{server, mrtt.env, desired.json,
+                                                  #   + the server's own passwords.json / worker-limits.json}
+MRTT_BIN_DIR = MRTT_ROOT + "/.bin"                # per-arch binary slot, shared by every instance on the node
+MRTT_OWNER = "Endlad2/MRTT"                       # panel-mirror owner key; the asset is server-linux-<arch>
+MRTT_DEFAULT_TAG = "v1.5.2"                       # the pinned release when the panel names none (contract)
+# Instance NAME rule, mirroring _CSQTT_NAME_RE: permissive on purpose (the panel gates what IT creates), but
+# narrow enough for what the name becomes — a systemd unit suffix and a path component, so no "/" and no ".".
+_MRTT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,14}$")
 
 def _wdtt_svc(iface): return "swg-wdtt-" + iface
 def _wdtt_dir(iface): return WDTT_ROOT + "/" + iface
@@ -23357,7 +23412,7 @@ def _wdtt_unseal_identity(sealed):
 # else. `None` means "we have never had one", which is not the same as "it claims nothing": a node that has
 # only ever seen a network error must not start calling its own instances unclaimed. Same discipline as the
 # reconcile invariant it sits beside.
-_CLAIMED = {"wdtt": None, "csqtt": None}
+_CLAIMED = {"wdtt": None, "csqtt": None, "mrtt": None}
 
 
 # ── socket-buffer caps for the turn family (the -no-nat counterpart) ─────────────────────────────────
@@ -25137,6 +25192,11 @@ def _csqtt_procs():
 def _csqtt_is_server(fl):
     """Do these argv flags belong to a csqtt server? -tun-addr (a WDTT server uses -wg-addr and never -tun-addr) or a csqtt
     path in argv[0]."""
+    # MRTT is a THIRD family whose server is csqtt's sibling and passes the very same -iface/-config-dir/-desired/
+    # -tun-addr flags: without this, every MRTT server read as a foreign csqtt, csqtt_candidates offered a managed
+    # MRTT instance for csqtt ADOPTION, and _csqtt_foreign_pid could refuse an install over one of our own.
+    if "mrtt" in (fl.get("_exe") or "").lower() or (fl.get("config-dir") or "").startswith(MRTT_ROOT + "/"):
+        return False
     return bool((fl.get("tun-addr") or "").strip() or "csqtt" in (fl.get("_exe") or "").lower())
 
 
@@ -25677,6 +25737,716 @@ def reconcile_csqtt(want, remove=None):
     if not _csqtt_save(have):
         res["errors"].append("couldn't write the csqtt record (" + CSQTT_RECORD + ")")
     return res
+
+# ── MRTT node lifecycle (the csqtt family minus version lines, app routing and adoption) ──────────────────────
+# Everything here mirrors its _csqtt_* twin one for one unless the comment says otherwise; read that family
+# first, the invariants are shared: never leave a live server without a valid desired.json, never swap a running
+# binary in place, and never remove an instance the panel has not explicitly listed.
+def _mrtt_svc(iface): return "swg-mrtt-" + iface
+def _mrtt_dir(iface): return MRTT_ROOT + "/" + iface
+def _mrtt_unit_path(iface): return turn_unit_dir() + "/" + _mrtt_svc(iface) + ".service"
+def _mrtt_bin_shared(): return MRTT_BIN_DIR + "/" + _turn_arch() + "/mrtt-server"
+def _mrtt_ver_path(): return os.path.dirname(_mrtt_bin_shared()) + "/version.txt"
+def _mrtt_tag(inst): return ((inst or {}).get("ver") or "").strip() or MRTT_DEFAULT_TAG
+
+def _mrtt_installed_ver():
+    """The tag actually on disk — read from the stamp beside the binary, never from the panel's desired `ver`.
+    Echoing the request back would report an upgrade the node never fetched (the csqtt version-board lesson)."""
+    try:
+        with open(_mrtt_ver_path()) as f:
+            return f.read().strip()[:40]
+    except Exception:
+        return ""
+
+def _mrtt_write_ver(ver):
+    with contextlib.suppress(Exception):
+        p = _mrtt_ver_path(); os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w") as f:
+            f.write((ver or "").strip())
+        os.replace(tmp, p)
+
+def _mrtt_present(iface):
+    """Is this instance set up on THIS node? docker: its binary symlink is laid down. systemd: unit AND binary.
+    The same rule _csqtt_present enforces — a unit whose `server` symlink is missing or dangling is NOT
+    "present": treating it as installed sends the reconcile down the update branch, which never fetches, and
+    the instance sits in a 203/EXEC crash-loop reporting "starting" for ever."""
+    if NODE_KIND == "docker":
+        return os.path.exists(_mrtt_dir(iface) + "/server")
+    return os.path.exists(_mrtt_unit_path(iface)) and os.path.exists(_mrtt_dir(iface) + "/server")
+
+def _mrtt_subnet(cidr):
+    try: return str(ipaddress.ip_network(cidr, strict=False))
+    except Exception: return ""
+
+def _mrtt_load():
+    with contextlib.suppress(Exception):
+        with open(MRTT_RECORD) as f:
+            d = json.load(f)
+            if isinstance(d, dict): return d
+    return {}
+
+def _mrtt_save(insts):
+    with contextlib.suppress(Exception):
+        os.makedirs(os.path.dirname(MRTT_RECORD), exist_ok=True)
+        _replace_if_changed(MRTT_RECORD, json.dumps(insts))
+    return os.path.isfile(MRTT_RECORD)
+
+# csqtt's generator is urlsafe base64 over 18 random bytes; the ALPHABET is what matters here, not the length —
+# MRTT's own parser has no opinion on the owner password, so keep it to characters that survive a shell, an env
+# file and JSON unchanged. 16 chars of this alphabet is ~95 bits.
+_MRTT_PW_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+def _gen_mrtt_password():
+    """The owner -password. NODE-OWNED (the panel never holds it): minted here on first install and persisted in
+    the node record + mrtt.env, so it survives a noded restart and a config-dir rewrite."""
+    return "".join(secrets.choice(_MRTT_PW_CHARS) for _ in range(16))
+
+def _mrtt_dns(inst):
+    """The client DNS the server hands out, or the contract's default. MRTT's -dns takes a comma list; _turn_dns
+    has already refused anything that is not 1–2 IPv4 addresses, and an EMPTY -dns argument would be a parse
+    error, so an unset value falls back to the contract's 8.8.8.8 rather than being rendered empty."""
+    return _turn_dns(inst) or "8.8.8.8"
+
+def _mrtt_desired_body(passwords):
+    """MRTT's desired.json: an ARRAY of password records (its parseDesiredPasswords takes `{"passwords": [...]}`),
+    unlike WDTT's map keyed by password.
+
+    A password carrying `|` (its own store's field separator), a control character, more than 256 bytes, or
+    leading/trailing whitespace makes the server reject the WHOLE file — one bad peer would take every other peer
+    down with it — so it is dropped here, exactly as _wdtt_desired_body refuses them. Duplicates are impossible in
+    the dict we are handed, but the array shape is where a duplicate would actually reach the parser, so they are
+    refused too. The rules are MRTT's own parseDesiredPasswords (server/desired.go) read back, not invented."""
+    out, seen = [], set()
+    for pw, e in (passwords or {}).items():
+        pw = str(pw or "")
+        if (not pw or pw in seen or pw != pw.strip() or "|" in pw or _TURN_CTRL_RE.search(pw)
+                or len(pw.encode("utf-8", "replace")) > 256):
+            continue
+        seen.add(pw)
+        e = e or {}
+        out.append({"password": pw, "name": str(e.get("name") or ""), "expires_at": int(e.get("expires_at") or 0),
+                    "vk_hash": str(e.get("vk_hash") or ""), "is_deactivated": bool(e.get("is_deactivated"))})
+    return json.dumps({"passwords": out})
+
+def _mrtt_env_text(inst):
+    cfgdir = _mrtt_dir(inst["iface"])
+    return ("SWG_LISTEN=%s\nSWG_CFGDIR=%s\nSWG_DESIRED=%s\nSWG_IFACE=%s\nSWG_TUNADDR=%s\nSWG_PASSWORD=%s\n"
+            "SWG_DNS=%s\nSWG_PARAMS=%s\n" % (
+                turn_bind(inst["listen"], pin=inst.get("bind_ip"), prev=_env_listen(cfgdir + "/mrtt.env")),
+                cfgdir, cfgdir + "/desired.json", inst["iface"], inst["tun_addr"],
+                inst.get("password") or "", _mrtt_dns(inst), (inst.get("params") or "").strip()))
+
+def _mrtt_unit_text(iface, binp, cfgdir):
+    # csqtt's sandbox WITHOUT its io_uring allowance: MRTT's datapath is a plain TUN (CAP_NET_ADMIN +
+    # /dev/net/tun) and @system-service already covers every syscall it makes. -no-nat: the NODE owns
+    # MASQUERADE/forward for the mrtt subnet (reconcile_egress). -no-web: run headless — the panel owns state via
+    # -desired, so the server's own admin surface stays closed. $SWG_PARAMS unbraced (word-split; empty
+    # contributes nothing): the braced form is ONE argument, and an empty one makes the server exit on an
+    # unexpected positional — the csqtt comment carries the measured case.
+    # ExecStartPre clears a TUN still holding the name: the server dies on "create TUN device" and
+    # Restart=on-failure would then retry against it for ever. `-` so the normal case is not a startup failure.
+    # Same restart backoff as the WDTT/csqtt units: 3s → 5 min over 8 steps (systemd <254 ignores both keys).
+    return ("[Unit]\nDescription=swg-mrtt (" + MRTT_OWNER + ") — " + iface + "\n"
+            "After=network-online.target\nWants=network-online.target\n\n"
+            "[Service]\nType=simple\n" + _fork_unit_path_env() + "EnvironmentFile=-" + cfgdir + "/mrtt.env\n"
+            "ExecStartPre=-/bin/sh -c 'ip link delete dev \"$SWG_IFACE\" 2>/dev/null || true'\n"
+            "ExecStart=" + binp + " -listen ${SWG_LISTEN} -config-dir ${SWG_CFGDIR}"
+            " -desired ${SWG_DESIRED} -no-web -no-nat -password ${SWG_PASSWORD}"
+            " -iface ${SWG_IFACE} -tun-addr ${SWG_TUNADDR} -dns ${SWG_DNS} $SWG_PARAMS\n"
+            "Restart=on-failure\nRestartSec=3\nRestartSteps=8\nRestartMaxDelaySec=300\n"
+            "NoNewPrivileges=yes\nAmbientCapabilities=CAP_NET_ADMIN\nCapabilityBoundingSet=CAP_NET_ADMIN\n"
+            "DeviceAllow=/dev/net/tun rw\nProtectHome=yes\nProtectSystem=strict\nReadWritePaths=" + cfgdir + "\n"
+            "ProtectControlGroups=yes\nProtectKernelModules=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n"
+            "SystemCallFilter=@system-service\nSystemCallErrorNumber=EPERM\n\n"
+            "[Install]\nWantedBy=multi-user.target\n")
+
+def _mrtt_argv(inst, binp):
+    """The exact server invocation (the unit's ExecStart line) as an argv list, for a direct Popen."""
+    iface = inst["iface"]; cfgdir = _mrtt_dir(iface)
+    a = [binp, "-listen", turn_bind(inst.get("listen") or "", pin=inst.get("bind_ip"),
+                                    prev=_env_listen(cfgdir + "/mrtt.env")),
+         "-config-dir", cfgdir, "-desired", cfgdir + "/desired.json", "-no-web", "-no-nat",
+         "-password", inst.get("password") or "", "-iface", iface, "-tun-addr", inst.get("tun_addr") or "",
+         "-dns", _mrtt_dns(inst)]
+    params = (inst.get("params") or "").strip()
+    if params:
+        with contextlib.suppress(Exception):
+            a += shlex.split(params)
+    return a
+
+def _mrtt_valid(inst):
+    """Defence-in-depth (the _wdtt_valid belt): refuse control characters — these strings are interpolated into
+    an env file and a systemd unit executed as root, so a newline could terminate the heredoc and inject a
+    command — plus the basic shape. The panel validates too; this is the node's belt against a compromised or
+    MITM'd panel. `-max-passwords` is a compatibility no-op for MRTT (the contract says not to pass it), so the
+    request's value is deliberately not part of the shape check."""
+    if not _MRTT_NAME_RE.match(inst.get("iface") or ""):
+        return False
+    if not _WDTT_CIDR_RE.match(inst.get("tun_addr") or ""):
+        return False
+    if ":" not in (inst.get("listen") or ""):
+        return False
+    strs = [inst.get("iface"), inst.get("tun_addr"), inst.get("listen"), inst.get("password") or "",
+            inst.get("params") or "", inst.get("bind_ip") or "", _mrtt_dns(inst)]
+    for pw, e in (inst.get("passwords") or {}).items():
+        strs.append(pw)
+        if isinstance(e, dict):
+            strs += [e.get("vk_hash") or "", e.get("ports") or ""]
+    return _turn_input_safe(*strs)
+
+def _mrtt_put(path, text):
+    """Write `path` atomically — a temp beside it, then os.replace. A crash mid-write must never leave a
+    truncated desired.json: MRTT rejects the WHOLE file, so half of one reads as "no passwords at all"."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+def _mrtt_relink(binp, target):
+    """Atomic repoint: a crash leaves the old link or the new one, never none (a link-less `server` cannot exec)."""
+    tmp = binp + ".swap"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(tmp)
+    os.symlink(target, tmp)
+    os.replace(tmp, binp)
+
+def _mrtt_panel_fetch(dest, want_sha, tag=""):
+    """Fetch the MRTT server from the panel mirror — the same /api/node/turn-binary transport every turn family
+    uses. MRTT publishes `server-linux-amd64` / `server-linux-arm64`, the SAME asset name, so the panel serves it
+    unchanged keyed on MRTT_OWNER + the tag. Best-effort: the caller falls back to GitHub-direct."""
+    with contextlib.suppress(Exception):
+        return _turn_panel_fetch(MRTT_OWNER, tag or MRTT_DEFAULT_TAG, _turn_arch(), dest, want_sha)
+    return False
+
+def _mrtt_fetch_bin(inst, binshared):
+    """Put the MRTT server binary at `binshared`. '' on success, else WHY not — naming the actual cause.
+
+    Panel mirror FIRST (the node already holds an outbound channel to the panel and reaches it where GitHub is
+    blocked), then GitHub-direct plus any operator mirrors (_turn_dl_urls), with the checksum gate every fetched
+    binary gets: bytes that do not match the pin are never chmod+exec'd. Downloaded to a temp beside the target
+    and renamed in — a running server keeps its old inode, and curl onto a running binary fails ETXTBSY (curl 23,
+    which then reads as "GitHub unreachable" and leaves a running instance on its old build for ever)."""
+    if not _turn_arch_ok():
+        return ("no MRTT build for this architecture (" + os.uname().machine + ") — releases publish amd64/arm64 only")
+    arch = _turn_arch()
+    tag = _mrtt_tag(inst)
+    want = (inst.get("sha256") or "").strip()
+    if _mrtt_panel_fetch(binshared, want, tag) and os.path.exists(binshared):
+        _mrtt_write_ver(tag)   # stamp what we actually installed — the snapshot reads this, not the request
+        return ""
+    try:
+        os.makedirs(os.path.dirname(binshared), exist_ok=True)
+    except OSError as e:
+        return "mkdir: " + str(e)
+    err, tmp = "", binshared + ".dl"
+    for url in _turn_dl_urls(MRTT_OWNER, arch, tag):
+        r = run(["curl", "-4", "-fsSL", "--connect-timeout", "20", "--max-time", "240", "--retry", "3",
+                 "--retry-delay", "3", "--retry-all-errors", url, "-o", tmp], timeout=320)
+        if r.returncode == 0:
+            if not _turn_sha_ok(tmp, want):
+                with contextlib.suppress(OSError): os.remove(tmp)
+                return "checksum mismatch — refusing to run an unverified MRTT binary"
+            try:
+                os.chmod(tmp, 0o755); os.replace(tmp, binshared)
+            except OSError as e:
+                return "could not put the MRTT binary in place: " + str(e)
+            _mrtt_write_ver(tag)
+            # Say so: a fallback that silently succeeds papers over a broken mirror (the csqtt owner-mapping bug
+            # stayed invisible for exactly this reason). Working is not the same as healthy.
+            log(LOG_WARNING, "fetch: MRTT %s came from GitHub direct — the panel's mirror did not serve it", tag)
+            return ""
+        err = (r.stderr or "").strip().replace("\n", " ")[:120]
+    with contextlib.suppress(OSError): os.remove(tmp)
+    return ("couldn't fetch the MRTT " + tag + " binary for " + arch
+            + " — the panel's mirror had none, and GitHub was unreachable from this node"
+            + ((": " + err) if err else "")
+            + ". If GitHub is blocked here, set SWG_TURN_MIRROR on the panel to a proxy you trust.")
+
+def _mrtt_write_cfgdir(inst, binshared, binp, cfgdir):
+    """Lay down the config-dir (binary symlink + mrtt.env + desired.json) atomically — a partial failure RAISES
+    before the unit is written, so there is never a half-installed instance to wedge the reconcile.
+
+    The desired set is written unconditionally on install/reconfigure (both are about to (re)start the server, and
+    a server must never come up without the panel's passwords) — EXCEPT over a config-dir that already holds
+    passwords the panel has never seen (a lost node record, a create landing on an earlier dir). There an empty
+    set means "the panel does not know these yet", not "delete every one", so the file it found is kept and the
+    first password the panel sends replaces it whole. Same rule pw_seen enforces one level up."""
+    os.makedirs(cfgdir, exist_ok=True); os.makedirs(os.path.dirname(binshared), exist_ok=True)
+    with contextlib.suppress(Exception): os.chmod(binshared, 0o755)
+    with contextlib.suppress(Exception):
+        _mrtt_relink(binp, binshared)
+    _mrtt_put(cfgdir + "/mrtt.env", _mrtt_env_text(inst))
+    _dp = cfgdir + "/desired.json"
+    if not (inst.get("passwords") or {}) and not inst.get("pw_seen") and os.path.isfile(_dp):
+        return
+    _mrtt_put(_dp, _mrtt_desired_body(inst.get("passwords")) + "\n")
+
+# ── Docker run-model (mirror of the csqtt one) ────────────────────────────────────────────────────────────────
+# A container has no systemd, so on a docker node swg-noded runs each MRTT server as a SUPERVISED CHILD PROCESS
+# in THIS container. With host networking its raw TUN lands in the right netns automatically. reconcile_mrtt
+# relaunches a died server on the next pass (the equivalent of Restart=on-failure); SIGHUP reloads desired.json
+# live; SIGTERM runs its clean teardown. Everything — binary, config-dir, desired set — lives where noded runs,
+# so nothing goes through host_sh (which nsenters the HOST, where these files must NOT be).
+_MRTT_PROCS = {}          # iface -> subprocess.Popen (this noded lifetime)
+_MRTT_FETCH_LATER = {}    # tag whose fetch failed -> monotonic time before which it is not walked again
+MRTT_FETCH_RETRY_S = 300  # a walk is the panel mirror, then GitHub and every mirror with curl's retries: ≈ 90 s blackholed
+
+def _mrtt_pidfile(iface): return _mrtt_dir(iface) + "/server.pid"
+
+def _mrtt_docker_pid(iface):
+    """The live server pid for iface (tracked Popen, else the pidfile verified against /proc cmdline), or None."""
+    p = _MRTT_PROCS.get(iface)
+    if p is not None and p.poll() is None:
+        return p.pid
+    with contextlib.suppress(Exception):
+        with open(_mrtt_pidfile(iface)) as f:
+            pid = int(f.read().strip())
+        if not _pid_alive(pid):
+            return None
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            if ("-iface\x00" + iface + "\x00").encode() in f.read():
+                return pid
+    return None
+
+def _mrtt_is_server(fl):
+    """Do these argv flags belong to an MRTT server? MRTT's binary is `mrtt-server` and it carries the SAME
+    -iface/-config-dir/-desired/-tun-addr flags as csqtt, so the flags alone cannot tell the two families apart —
+    the binary path (mrtt in argv[0]) or a config-dir under MRTT_ROOT is what does."""
+    return bool("mrtt" in (fl.get("_exe") or "").lower()
+                or ((fl.get("config-dir") or "").startswith(MRTT_ROOT + "/")
+                    and (fl.get("tun-addr") or "").strip()))
+
+def _mrtt_procs():
+    """Every MRTT server process on this box → [(pid, argv-flags)] — our own children and any other MRTT server
+    on the host. Same two walks _csqtt_procs uses: the cached host-namespace one on docker (this container has
+    no pid:host, so a server on the host is invisible to a local walk), /proc directly on bare metal."""
+    out = []
+    if NODE_KIND == "docker":
+        for pid, parts in _wdtt_host_procs():
+            fl = _wdtt_flags_from_argv(parts) if isinstance(parts, list) else (parts or {})
+            if _mrtt_is_server(fl):
+                out.append((pid, fl))
+        return out
+    with contextlib.suppress(Exception):
+        for ent in os.listdir("/proc"):
+            if not ent.isdigit():
+                continue
+            with contextlib.suppress(Exception):
+                with open("/proc/%s/cmdline" % ent, "rb") as f:
+                    parts = [x.decode(errors="replace") for x in f.read().split(b"\x00") if x]
+                if not parts:
+                    continue
+                fl = _wdtt_flags_from_argv(parts)
+                if _mrtt_is_server(fl):
+                    out.append((int(ent), fl))
+    return out
+
+def _mrtt_foreign_pid(iface, procs=None):
+    """The pid of an MRTT server this node does NOT manage that holds `iface`'s TUN, else None. Installing or
+    removing ours both delete that TUN by name, so with another server serving on it that cuts its clients off.
+    Ours are excluded by pid (the supervised children) and by config-dir (a bare-metal unit serves from
+    MRTT_ROOT) — the same two tests _csqtt_foreign_pid makes."""
+    ours = {p.pid for p in _MRTT_PROCS.values() if p is not None}
+    return next((p for p, f in (_mrtt_procs() if procs is None else procs)
+                 if p not in ours and (f.get("iface") or "").strip() == iface
+                 and not (f.get("config-dir") or "").startswith(MRTT_ROOT + "/")), None)
+
+def _mrtt_clear_stale_tun(iface):
+    """Drop a TUN still holding this instance's NAME before starting it — the twin of _csqtt_clear_stale_tun.
+    The raw TUN can outlive its process, and while it does the name is taken: the server dies at once with
+    "create TUN device" and keeps doing so on every later attempt, so the instance never comes back on its own.
+    Skipped while a FOREIGN MRTT server is live on that name, and skipped entirely when the scan cannot say:
+    pulling a live third party's datapath out from under it is the wrong kind of fix, and a skipped cleanup is
+    recoverable and loud."""
+    procs = _mrtt_procs()
+    if not _csqtt_scan_ok():
+        log(LOG_WARNING, "swg-noded: mrtt " + iface + ": skipping stale-TUN cleanup — the process scan did not complete, "
+              "so a foreign server holding this name would be invisible")
+        return
+    if _mrtt_foreign_pid(iface, procs) is not None:
+        return
+    with contextlib.suppress(Exception): run(["ip", "link", "delete", "dev", iface])
+
+def _mrtt_docker_start(inst):
+    """(Re)launch this instance's server as a supervised child. '' on success (alive after a beat), else error."""
+    iface = inst["iface"]; cfgdir = _mrtt_dir(iface); binp = cfgdir + "/server"
+    _mrtt_docker_stop(iface)
+    _mrtt_clear_stale_tun(iface)   # a recreated container leaves its TUN behind, and the name with it
+    if not os.path.exists(binp):
+        return "MRTT binary missing at " + binp
+    # Rotate BEFORE the offset is taken, so `_from` stays consistent with the file the child appends to: the log
+    # is append-only and holds every previous failure, so a blind tail attributes an old error to a new attempt.
+    _rotate_serverlog(cfgdir + "/server.log", _log_docker_caps(_LOG_BUDGET["mb"]) // 2 or SERVERLOG_MAX)
+    _from = 0
+    with contextlib.suppress(Exception):
+        _from = os.path.getsize(cfgdir + "/server.log")
+    try:
+        lf = open(cfgdir + "/server.log", "ab", buffering=0)
+        p = subprocess.Popen(_mrtt_argv(inst, binp), stdout=lf, stderr=lf, stdin=subprocess.DEVNULL, close_fds=True)
+    except Exception as e:
+        return ("spawn failed: " + str(e))[:160]
+    _MRTT_PROCS[iface] = p
+    with contextlib.suppress(Exception):
+        with open(_mrtt_pidfile(iface), "w") as f: f.write(str(p.pid))
+    time.sleep(1.5)
+    if p.poll() is not None:                       # died immediately → surface the log tail
+        tail = ""
+        with contextlib.suppress(Exception):
+            with open(cfgdir + "/server.log", "rb") as f:
+                f.seek(_from)
+                tail = f.read()[-240:].decode("utf-8", "replace").replace("\n", " ")
+        return ("MRTT exited rc=%s: %s" % (p.returncode, tail.strip()))[:180]
+    return ""
+
+def _mrtt_docker_stop(iface):
+    """SIGTERM (clean teardown drops the TUN), SIGKILL if it lingers; reap the child; drop the pidfile."""
+    p = _MRTT_PROCS.pop(iface, None)
+    pid = p.pid if p is not None else _mrtt_docker_pid(iface)
+    if pid:
+        with contextlib.suppress(Exception): os.kill(pid, signal.SIGTERM)
+        for _ in range(20):
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.15)
+        else:
+            # SIGKILL only if it is STILL alive. A pid read from the pidfile after a noded restart is not our
+            # child, so it is reaped the instant it exits and the number can already belong to something else.
+            with contextlib.suppress(Exception): os.kill(pid, signal.SIGKILL)
+    if p is not None:
+        with contextlib.suppress(Exception): p.wait(timeout=2)
+    with contextlib.suppress(Exception): os.remove(_mrtt_pidfile(iface))
+
+def _mrtt_docker_sighup(iface):
+    pid = _mrtt_docker_pid(iface)
+    if pid:
+        with contextlib.suppress(Exception): os.kill(pid, signal.SIGHUP)
+        return True
+    return False
+
+def _mrtt_verify(iface):
+    if NODE_KIND == "docker":                      # the supervised child IS the service
+        for _ in range(8):
+            time.sleep(0.5)
+            if _mrtt_docker_pid(iface):
+                return ""
+        return "server did not stay up — see " + _mrtt_dir(iface) + "/server.log"
+    for _ in range(8):
+        time.sleep(0.5)
+        if (host_sh("systemctl is-active " + shlex.quote(_mrtt_svc(iface)) + " 2>/dev/null", probe=True).stdout or "").strip() == "active":
+            return ""
+    return "service did not become active — " + (log_no_detail() or "check `swg-logs turn " + iface + "`")
+
+def _mrtt_install(inst):
+    iface = inst["iface"]; cfgdir = _mrtt_dir(iface); binp = cfgdir + "/server"
+    binshared = _mrtt_bin_shared()
+    if not os.path.exists(binshared):
+        # A build whose fetch failed is walked again only after MRTT_FETCH_RETRY_S: walked every sync it is the
+        # panel mirror then GitHub and every mirror with curl's retries (≈ 90 s blackholed), and the node then
+        # reads offline to the panel (the csqtt NODED-3 measurement). The card keeps that walk's reason meanwhile.
+        _tag = _mrtt_tag(inst)
+        if time.monotonic() < _MRTT_FETCH_LATER.get(_tag, 0):
+            return NODE_ERRORS.get(iface) or ("the MRTT %s binary could not be fetched a moment ago — tried again within 5 minutes" % _tag)
+        _err = _mrtt_fetch_bin(inst, binshared)        # panel mirror, then GitHub-direct + operator mirrors
+        if _err:
+            _MRTT_FETCH_LATER[_tag] = time.monotonic() + MRTT_FETCH_RETRY_S
+            return _err
+        if not os.path.exists(binshared):              # fetch reported success but wrote nothing → say so plainly
+            return "MRTT binary missing after a reportedly successful fetch — check free space on " + os.path.dirname(binshared)
+    try:
+        _mrtt_write_cfgdir(inst, binshared, binp, cfgdir)
+    except Exception as e:
+        return ("cfgdir write failed: " + str(e))[:160]
+    if NODE_KIND == "docker":
+        return _mrtt_docker_start(inst) or _mrtt_verify(iface)
+    try:
+        _mrtt_put(_mrtt_unit_path(iface), _mrtt_unit_text(iface, binp, cfgdir))
+    except Exception as e:
+        return ("unit write failed: " + str(e))[:160]
+    host_sh("systemctl daemon-reload; " + sc_enable_now(_mrtt_svc(iface)) + " >/dev/null 2>&1")
+    return _mrtt_verify(iface)
+
+def _mrtt_update_binary(inst, tag):
+    """Swap the shared MRTT binary to another pinned release tag. Re-fetch (atomic replace — a running process
+    keeps the old inode), stamp the version, then restart every MRTT instance so they exec the new one. MRTT has
+    ONE binary per arch on a node, so every instance on it restarts together. '' on success.
+
+    Without this a published tag moved nothing: the install path is guarded by "binary absent", so a node that
+    already had one kept it for ever and only a fresh install ever saw a new build."""
+    binshared = _mrtt_bin_shared()
+    _e = _mrtt_fetch_bin(dict(inst, ver=tag), binshared)
+    if _e or not os.path.exists(binshared):
+        return _e or ("MRTT binary missing after a reportedly successful fetch — check free space on " + os.path.dirname(binshared))
+    _mrtt_write_ver(tag)
+    with contextlib.suppress(Exception): os.chmod(binshared, 0o755)
+    insts = _mrtt_load()
+    err = ""
+    for i, it in insts.items():
+        it = dict(it or {}); it["iface"] = i
+        if it.get("stopped"):
+            continue
+        if NODE_KIND == "docker":
+            e = _mrtt_docker_start(it)
+            if e:
+                err = i + ": " + e
+        else:
+            host_sh("systemctl restart " + shlex.quote(_mrtt_svc(i)) + " >/dev/null 2>&1")
+    return err
+
+def _mrtt_reconcile_desired(iface, body):
+    """Write the panel's desired password set + SIGHUP the server → applied with no restart / no tunnel drop."""
+    cfgdir = _mrtt_dir(iface)
+    try:
+        _mrtt_put(cfgdir + "/desired.json", body + "\n")
+    except Exception as e:
+        return ("desired write failed: " + str(e))[:160]
+    if NODE_KIND == "docker":
+        # No child to signal is NOT a reload failure: desired.json is already on disk and a start reads it.
+        # Reporting an error here would `continue` past the supervision that relaunches the server — and would
+        # replace the real reason it is down (which the start carries) with a symptom.
+        _mrtt_docker_sighup(iface)
+        return ""
+    w = host_sh("systemctl kill -s HUP " + shlex.quote(_mrtt_svc(iface)) + " 2>/dev/null || true")
+    return "" if w.returncode == 0 else (w.stderr or w.stdout or "reconcile failed").strip()[:160]
+
+def _mrtt_desired_changed(iface, body):
+    try:
+        with open(_mrtt_dir(iface) + "/desired.json") as f:
+            cur = f.read().strip()
+    except Exception:
+        return True
+    return cur != body.strip()
+
+def _mrtt_params_changed(prev, inst):
+    # max_passwords is NOT compared: MRTT's own -max-passwords is a compatibility no-op and the contract says not
+    # to pass it, so a change to it must not restart a live server. DNS lives in mrtt.env → rewrite + restart.
+    return ((prev.get("listen") or "") != (inst.get("listen") or "")
+            or (prev.get("bind_ip") or "") != (inst.get("bind_ip") or "")   # Listen on moved
+            or (prev.get("tun_addr") or "") != (inst.get("tun_addr") or "")
+            or (prev.get("params") or "").strip() != (inst.get("params") or "").strip()
+            or _turn_dns(prev) != _turn_dns(inst))
+
+def _mrtt_unit_drifted(iface, inst):
+    """True when the on-disk unit differs from what this build would write (docker has no unit → never)."""
+    if NODE_KIND == "docker":
+        return False
+    try:
+        with open(_mrtt_unit_path(iface)) as f:
+            have = f.read()
+    except OSError:
+        return False                       # missing unit is the install path's problem, not a drift
+    cfgdir = _mrtt_dir(iface)
+    return have.strip() != _mrtt_unit_text(iface, cfgdir + "/server", cfgdir).strip()
+
+def _mrtt_reconfigure(inst):
+    """Apply a transport-param change (listen / tun-addr / dns / params) to a running instance: rewrite mrtt.env
+    + the unit and restart. The server's own store in the config-dir is preserved — only the env, the unit and
+    the desired set are rewritten."""
+    iface = inst["iface"]; cfgdir = _mrtt_dir(iface); binp = cfgdir + "/server"
+    binshared = _mrtt_bin_shared()
+    if not os.path.exists(binshared):        # same-arch self-heal: without it a reconfigure lays a DANGLING
+        _tag = _mrtt_tag(inst)               # symlink and restarts into 203/EXEC
+        if time.monotonic() < _MRTT_FETCH_LATER.get(_tag, 0):
+            return NODE_ERRORS.get(iface) or ("the MRTT %s binary could not be fetched a moment ago — tried again within 5 minutes" % _tag)
+        _e = _mrtt_fetch_bin(inst, binshared)
+        if _e:
+            _MRTT_FETCH_LATER[_tag] = time.monotonic() + MRTT_FETCH_RETRY_S
+            return _e
+        if not os.path.exists(binshared):
+            return "MRTT binary missing after a reportedly successful fetch — check free space on " + os.path.dirname(binshared)
+    try:
+        _mrtt_write_cfgdir(inst, binshared, binp, cfgdir)
+        if NODE_KIND != "docker":
+            _mrtt_put(_mrtt_unit_path(iface), _mrtt_unit_text(iface, binp, cfgdir))
+    except Exception as e:
+        return ("reconfigure failed: " + str(e))[:160]
+    if NODE_KIND == "docker":
+        return _mrtt_docker_start(inst) or _mrtt_verify(iface)   # respawn with the new argv
+    host_sh("systemctl daemon-reload; systemctl restart " + shlex.quote(_mrtt_svc(iface)) + " >/dev/null 2>&1")
+    return _mrtt_verify(iface)
+
+def _mrtt_remove(iface):
+    if not _MRTT_NAME_RE.match(iface or ""):   # never rm -rf a path built from an unvalidated name
+        return
+    # A server we don't manage holds this TUN, or the scan can't say: leave the device, as the stale-TUN guard
+    # does — a TUN left behind is recoverable and loud, a live server's pulled out from under it is neither.
+    _wdtt_hostproc_flush()                   # it decides a TUN delete: not off a walk up to 120 s old (docker)
+    _theirs = _mrtt_foreign_pid(iface) is not None or not _csqtt_scan_ok()
+    if NODE_KIND == "docker":
+        _mrtt_docker_stop(iface)
+        if not _theirs:
+            with contextlib.suppress(Exception): run(["ip", "link", "delete", "dev", iface])
+        with contextlib.suppress(Exception): shutil.rmtree(_mrtt_dir(iface), ignore_errors=True)
+    else:
+        host_sh(sc_disable_now(_mrtt_svc(iface)) + " >/dev/null 2>&1; "
+                "rm -f " + shlex.quote(_mrtt_unit_path(iface)) + "; systemctl daemon-reload; "
+                + ("" if _theirs else "ip link del " + shlex.quote(iface) + " 2>/dev/null; ")
+                + "rm -rf " + shlex.quote(_mrtt_dir(iface)))
+    # node-owned egress rules (reconcile_egress won't drop them — the iface is already gone from the record)
+    _wdtt_del_iptables_comment("nat", "POSTROUTING", "swg-egress:" + iface)
+    _wdtt_del_iptables_comment("filter", "FORWARD", "swg-egress-acl:" + iface)
+    _wdtt_del_iptables_comment("mangle", "FORWARD", "swg-egress-mss:" + iface)
+
+def reconcile_mrtt(want, remove=None):
+    """Declarative MRTT reconcile (continuous). want = {iface: inst}. Installs missing, writes desired.json +
+    SIGHUPs on password change, reconfigures on transport-param change, applies stop/start, and removes ONLY the
+    instances the panel explicitly listed in `remove` — never one that is merely missing from `want` (a
+    freshly-enrolled node, or one syncing to a panel restored from an older nodes.json, must not read as "delete
+    everything"). Twin of reconcile_csqtt minus version lines, app routing and adoption: MRTT has one build per
+    arch, one datapath and one desired.json shape."""
+    res = {"changed": 0, "errors": []}
+    want = want or {}
+    if isinstance(want, dict):
+        _CLAIMED["mrtt"] = set(want)       # the panel has spoken: anything of ours NOT in here is unclaimed
+    if not isinstance(want, dict):
+        res["errors"].append("panel sent a malformed mrtt set (%s) — ignored" % type(want).__name__)
+        return res
+    have = _mrtt_load()
+    if not want and not have:
+        return res
+    # A name the panel still lists for removal but ALSO asks for is a REUSED name: the operator deleted an
+    # instance and made a new one with the same iface. Honouring the removal would delete what was just created,
+    # and the next sync would build it again — remove/reinstall every few seconds, re-minting the owner password
+    # each pass. The desired set is the newer instruction, so it wins.
+    for iface in [i for i in (remove or []) if isinstance(i, str) and i not in want]:
+        if iface in have and (have.get(iface) or {}).get("panel_managed"):
+            _mrtt_remove(iface); have.pop(iface, None); res["changed"] += 1
+    for iface, req in want.items():
+        try:
+            if not _MRTT_NAME_RE.match(iface):
+                res["errors"].append(iface + ": bad mrtt iface name"); continue
+            inst = dict(req or {}); inst["iface"] = iface
+            prev = have.get(iface) or {}
+            inst["panel_managed"] = True
+            # The owner -password is NODE-OWNED (the panel is blind): reuse the stored one, else mint.
+            inst["password"] = (prev.get("password") or inst.get("password") or "").strip() or _gen_mrtt_password()
+            # SAFETY NET — an empty desired set must never REAP users the panel has never owned. Until the panel
+            # has held a password here, an empty set means it doesn't KNOW these users yet, and writing it deletes
+            # every one of them. Same rule WDTT/csqtt enforce (pw_seen), one level down at the password: a wipe
+            # needs positive intent — the operator deleting a peer the panel HOLDS.
+            _pw_seen = bool(prev.get("pw_seen") or (inst.get("passwords") or {}))
+            if _pw_seen:
+                inst["pw_seen"] = True
+            if not _mrtt_valid(inst):
+                # Refused BEFORE anything is written: every one of these strings reaches a root unit and an env
+                # file, so a bad one is a security problem, not a cosmetic one. The record keeps what runs.
+                res["errors"].append(iface + ": the mrtt instance is malformed (iface, tun-addr, listen, or a "
+                                     "control character in a password) — not installed")
+                if prev:
+                    have[iface] = inst
+                continue
+            _tag = _mrtt_tag(inst)
+            if inst.get("restart") != prev.get("restart"):
+                _MRTT_FETCH_LATER.pop(_tag, None)     # the operator's Restart: a failed fetch is tried at once
+            if not _mrtt_present(iface):
+                # Never over a server we don't manage: ours deletes the TUN by name as it starts. Asked only when
+                # a device of that name exists here (no device, nothing to pull), and when the scan cannot say,
+                # not at all — a skipped install is loud and retried, a pulled live TUN is neither.
+                if os.path.exists("/sys/class/net/" + iface):
+                    _fp = _foreign_on(lambda: _mrtt_foreign_pid(iface))   # docker freshness: see _foreign_on
+                    if _fp or not _csqtt_scan_ok():
+                        if not _fp:
+                            _e = "the process scan did not complete, so this server is not installed on %s yet" % iface
+                        else:
+                            _e = ("another MRTT server, not this panel's, is running on %s (pid %d), so this one "
+                                  "is not installed over it. Stop that server, then remove and re-create this one "
+                                  "from the node page." % (iface, _fp))
+                        res["errors"].append(iface + ": " + _e)
+                        if prev:              # not recorded unless it was ours already: recorded is read as done
+                            have[iface] = inst
+                        continue
+                err = _mrtt_install(inst)
+                if err:
+                    res["errors"].append(iface + ": " + err); have[iface] = inst; continue
+                res["changed"] += 1
+            else:
+                # Panel-published tag moved → swap the shared binary and restart every instance onto it. The
+                # install path is guarded by "binary absent", so without this an existing node kept its build.
+                if _tag != _mrtt_installed_ver() and time.monotonic() >= _MRTT_FETCH_LATER.get(_tag, 0):
+                    err = _mrtt_update_binary(inst, _tag)
+                    if err:
+                        _MRTT_FETCH_LATER[_tag] = time.monotonic() + MRTT_FETCH_RETRY_S
+                        res["errors"].append(iface + ": " + err); have[iface] = inst; continue
+                    res["changed"] += 1
+                # NOTE the `have[iface] = inst` before each continue. Without it an error here DROPPED the
+                # instance from the node record — and _mrtt_save then persisted the loss, taking the node-owned
+                # owner password with it. A transient failure must never cost us the record of what we manage.
+                # Heal a unit that no longer matches what this build writes (the unit is otherwise only written
+                # on install or a parameter change, so a fix to the unit itself would never reach an existing
+                # instance). Compare the rendered text and rewrite only on a real difference: this restarts the
+                # server, so it must not fire on every sync.
+                if (_mrtt_unit_drifted(iface, inst) or _mrtt_params_changed(prev, inst)
+                        or (not inst.get("stopped") and bind_heal_due("mrtt:" + iface, _mrtt_dir(iface) + "/mrtt.env",
+                                                                      inst.get("listen") or "", names=False))):
+                    err = _mrtt_reconfigure(inst)
+                    if err:
+                        res["errors"].append(iface + ": " + err); have[iface] = inst; continue
+                    res["changed"] += 1
+                _body = _mrtt_desired_body(inst.get("passwords")) if _pw_seen else ""
+                if _pw_seen and _mrtt_desired_changed(iface, _body):
+                    err = _mrtt_reconcile_desired(iface, _body)
+                    if err:
+                        res["errors"].append(iface + ": " + err); have[iface] = inst; continue
+                    res["changed"] += 1
+            if bool(inst.get("stopped")) != bool(prev.get("stopped")):
+                if NODE_KIND == "docker":
+                    _mrtt_docker_stop(iface) if inst.get("stopped") else _mrtt_docker_start(inst)
+                else:
+                    host_sh("systemctl " + ("disable --now " if inst.get("stopped") else "enable --now ")
+                            + shlex.quote(_mrtt_svc(iface)) + " >/dev/null 2>&1")
+                res["changed"] += 1
+            if inst.get("restart") and inst.get("restart") != prev.get("restart") and not inst.get("stopped"):
+                if NODE_KIND == "docker":
+                    _mrtt_docker_start(inst)
+                else:
+                    rebind_env(_mrtt_dir(iface) + "/mrtt.env", inst, _mrtt_env_text)
+                    host_sh("systemctl restart " + shlex.quote(_mrtt_svc(iface)) + " >/dev/null 2>&1")
+                res["changed"] += 1
+            # bare-metal: start a present instance the panel wants running that is not (Restart=on-failure does
+            # not come back from a clean stop, and `present` was all the reconcile looked at).
+            if (NODE_KIND != "docker" and _mrtt_present(iface) and not bool(inst.get("stopped"))
+                    and _unit_active(_mrtt_svc(iface)) not in ("active", "activating", "reloading")):
+                host_sh(sc_enable_now(_mrtt_svc(iface)) + " >/dev/null 2>&1")
+                res["changed"] += 1
+            # docker has no Restart=on-failure: a server that died since the last pass is relaunched here, which
+            # is what makes the supervised model as durable as the systemd one.
+            if (NODE_KIND == "docker" and not inst.get("stopped") and _mrtt_present(iface)
+                    and not _mrtt_docker_pid(iface)):
+                err = _mrtt_docker_start(inst)
+                if err:
+                    res["errors"].append(iface + ": " + err)
+                else:
+                    res["changed"] += 1
+            have[iface] = inst
+        except Exception as e:
+            res["errors"].append(iface + ": " + str(e))
+    if not _mrtt_save(have):
+        res["errors"].append("couldn't write the mrtt record (" + MRTT_RECORD + ")")
+    return res
+
+def mrtt_snapshot():
+    """Read each MRTT instance's runtime state back for the panel, in the exact shape the frozen contract gives:
+    iface, listen, tun_addr, port, version, running, stopped, passwords, up_bytes, down_bytes.
+
+    `running` is systemd's ActiveState on bare metal and the supervised child on docker (asking systemd there
+    answers from the HOST, which on a converted master still has the old units running — two wrong answers that
+    agree). `version` is the stamp beside the binary we actually installed, never the panel's request. `passwords`
+    is the count this node serves; the contract asks for no per-peer detail, so none is reported."""
+    out = []
+    for iface, inst in _mrtt_load().items():
+        listen = str(inst.get("listen") or "")
+        _port = listen.rsplit(":", 1)[-1] if ":" in listen else ""
+        _rx, _tx, _rxs, _txs = _wdtt_iface_traffic(iface)   # TUN aggregate, same reader a wg iface uses
+        out.append({"iface": iface, "listen": listen, "tun_addr": inst.get("tun_addr") or "",
+                    "port": int(_port) if _port.isdigit() else 0,
+                    "version": _mrtt_installed_ver(),
+                    "running": bool(_mrtt_docker_pid(iface)) if NODE_KIND == "docker"
+                               else (_unit_active(_mrtt_svc(iface)) == "active"),
+                    "stopped": bool(inst.get("stopped")),
+                    "passwords": len(inst.get("passwords") or {}),
+                    # up/down as the CLIENT sees them: what it sent is what the TUN received, and vice versa
+                    "up_bytes": _rx, "down_bytes": _tx})
+    return out
+
 
 def csqtt_snapshot():
     """Read each csqtt instance's runtime state back for the panel: service active + per-password device binding
@@ -26333,7 +27103,7 @@ def main():
                 # creation, so raising it first is what lets a (re)started listener actually claim the buffer.
                 # Count the listeners the panel actually wants here — the cap is sized against them so one
                 # server on a dense node can never claim the box's whole UDP budget.
-                _n_listen = sum(len(reply.get(k) or {}) for k in ("turn", "wdtt", "csqtt")
+                _n_listen = sum(len(reply.get(k) or {}) for k in ("turn", "wdtt", "csqtt", "mrtt")
                                 if isinstance(reply.get(k), dict))
                 if _n_listen:
                     with contextlib.suppress(Exception):
@@ -26359,6 +27129,7 @@ def main():
                                    node_cfg, agent, sudo)
                 _ctr_job_collect(node_cfg)
                 cq = reconcile_csqtt(reply.get("csqtt"), reply.get("csqtt_remove"))   # csqtt (raw-TUN): parallel to wdtt; removals ONLY from the explicit list
+                mr = reconcile_mrtt(reply.get("mrtt"), reply.get("mrtt_remove"))       # MRTT (raw-TUN, csqtt's sibling): its own record/service family
                 # IMPORTED EXITS — the tunnels we create (WARP registration / a pasted profile). Before the
                 # routing reconcile below, so a device created this pass is already there when the plan that
                 # names it is lowered, instead of one sync later.
@@ -26467,7 +27238,7 @@ def main():
                 # that could fail for ever and say so ONLY to the log — see reconcile_ifaces. Its errors are
                 # keyed "set-iface <iface>: …", so they are re-keyed to the bare iface name like the rest,
                 # and cleared below by the same convergence sweep.
-                for blk in (cr, dl, ob, rs, sp, sa, ik, wd, cq):
+                for blk in (cr, dl, ob, rs, sp, sa, ik, wd, cq, mr):
                     for e in blk["errors"]:
                         k, _, m = e.partition(": ")
                         NODE_ERRORS[k] = m or e
@@ -26488,7 +27259,8 @@ def main():
                           | set(reply.get("delete") or []) | set(reply.get("restart") or []) | set(reply.get("turn") or {})
                           | set(reply.get("iface_stop") or []) | set(reply.get("iface_start") or [])
                           | set(reply.get("iface_key") or {})
-                          | set(reply.get("turn_onboard") or []) | set(reply.get("wdtt") or {}) | set(reply.get("csqtt") or {}))
+                          | set(reply.get("turn_onboard") or []) | set(reply.get("wdtt") or {}) | set(reply.get("csqtt") or {})
+                          | set(reply.get("mrtt") or {}))
                 # ⚠️ AND THE SET-IFACE FAILURES FROM THIS PASS. Without this the two lines above would pop
                 # them again in the very same pass — `desired_ifaces` is not in `active` — and the fix would
                 # be a silent no-op that looks correct in the diff. Folding ALL of `desired_ifaces` in would

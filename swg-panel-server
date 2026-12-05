@@ -1617,6 +1617,17 @@ def _csqtt_tag_for(ver):                      # our release tag for an author ve
             if v == ver:
                 return tag
     return ""
+# MRTT (Endlad2/MRTT) — the THIRD panel-managed tunnel family, beside WDTT and csqtt: a TUN tunnel through VK/MAX
+# call TURN servers. Its server is csqtt's sibling (raw-IP TUN, one UDP listen port, a `--desired` password file
+# re-read on SIGHUP, `--no-nat`/`--no-web` under the node) and publishes the SAME asset name every turn fork does
+# (`server-linux-<arch>`), so the existing mirror (`turn_sum` → `/api/node/turn-binary`) serves it with no new code.
+# MRTT_TAG is PINNED: release assets are immutable per tag, so the tag the panel names is the binary every node runs,
+# and `_turn_bins_needed` keeps its mirror entry from being pruned.
+MRTT_OWNER = "Endlad2/MRTT"
+MRTT_TAG = "v1.5.2"
+MRTT_DEFAULT_DNS = "8.8.8.8"                  # what MRTT hands each client when the operator sets none
+MRTT_DEFAULT_MAXPW = 500
+_MRTT_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,14}$")   # instance name = unit suffix + directory (node-side)
 def _wdtt_tag_for(fork, ver):                 # our release tag for a specific author version ("" / "wdtt" -> current)
     vs = _wdtt_versions(fork)
     if not vs:
@@ -1712,6 +1723,7 @@ def _turn_bins_needed():
     for _cl in CSQTT_LINES:                   # every line's current build — 2.1's alone would let the prune take 2.5's
         if CSQTT_LINES[_cl]:
             add(CSQTT_MIRROR_OWNER, _csqtt_current_version(_cl))
+    add(MRTT_OWNER, MRTT_TAG)                 # MRTT's one pinned release: the binary every MRTT server is asked to run
     for k, v in (_turn_holds_load() or {}).items():
         rest = str(k).partition("|")[2]
         tag = (v.get("tag") if isinstance(v, dict) else v) or None
@@ -1740,6 +1752,8 @@ def _turn_bins_needed():
             add(wdtt_owner.get(text(w.get("fork"))), w.get("version"))
         for c in rows(snap, "csqtt"):
             add(CSQTT_MIRROR_OWNER, c.get("version"))
+        for m in rows(snap, "mrtt"):
+            add(MRTT_OWNER, m.get("version"))
         for t in rows(snap, "turn_proxies"):
             add(text(t.get("owner")) or turn_fork_owner(turn_fork(text(t.get("service")))), t.get("version"))
     return need
@@ -3541,13 +3555,22 @@ _CSQTT_ADOPT_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,14}$")
 def gen_csqtt_password():
     """A csqtt per-peer access password (panel-owned like the PSK; csqtt mints the device keypair keyed on it)."""
     return "".join(secrets.choice(_WDTT_PW_CHARS) for _ in range(16))
+def gen_mrtt_password():
+    """An MRTT per-peer access password — the same generator and 16-char shape as csqtt's. MRTT authenticates on the
+    password alone as well (the server mints the client address on connect), so the two kinds' credentials are alike."""
+    return gen_csqtt_password()
 def _is_csqtt_target(t):
     """Does this roster target land on a csqtt instance? authoritative `type`, iface-name regex as fallback."""
     return (t.get("type") == "csqtt") or bool(_CSQTT_IFACE_RE.match(str(t.get("iface") or "")))
+def _is_mrtt_target(t):
+    """Does this roster target land on an MRTT instance? `type` ONLY — an MRTT name is free-form (the same regex
+    creation allows, but a target may name an instance that has since gone), so a name is never evidence here."""
+    return (t or {}).get("type") == "mrtt"
 def _is_self_contained_target(t):
-    """Does this roster target land on ANY self-contained turn-family instance (WDTT or csqtt)? Both own their
-    interface + key custody, so shared gates (ghost/missing/dangling skips, egress) key off this one predicate."""
-    return _is_wdtt_target(t) or _is_csqtt_target(t)
+    """Does this roster target land on ANY self-contained turn-family instance (WDTT, csqtt or MRTT)? All three own
+    their interface + key custody, so shared gates (ghost/missing/dangling skips, egress, the torrent port pool) key
+    off this one predicate."""
+    return _is_wdtt_target(t) or _is_csqtt_target(t) or _is_mrtt_target(t)
 
 # ── THE kind authority ────────────────────────────────────────────────────────────────────────────
 # Every gate below used to ask `_WDTT_IFACE_RE.match(iface)` — "is it called wdtt<N>?" — and treat the
@@ -3556,21 +3579,25 @@ def _is_self_contained_target(t):
 # choose one too, so the name has stopped being evidence. Ask what the panel actually KNOWS instead, in
 # descending order of authority, and keep the name as a last resort for a node that has never reported.
 def iface_kind(deps, nodes, snaps, node, iface, declared=""):
-    """"wg" | "awg" | "wdtt" | "csqtt" for one (node, iface). `declared` is a caller-supplied target `type`
+    """"wg" | "awg" | "wdtt" | "csqtt" | "mrtt" for one (node, iface). `declared` is a caller-supplied target `type`
     (the roster writes an authoritative one) and wins when it names a self-contained kind — a target may
     outlive the instance it points at, and a dangling wdtt target must not silently re-read as WireGuard."""
-    if declared in ("wdtt", "csqtt"):
+    if declared in ("wdtt", "csqtt", "mrtt"):
         return declared
     n = nodes.get(node) or {}
     if iface in (n.get("wdtt") or {}):            # the panel's own instance map — it created or adopted it
         return "wdtt"
     if iface in (n.get("csqtt") or {}):
         return "csqtt"
+    if iface in (n.get("mrtt") or {}):
+        return "mrtt"
     snap = (snaps or {}).get(node) or {}
     if any((w or {}).get("iface") == iface for w in (snap.get("wdtt") or [])):     # the node's live readback
         return "wdtt"
     if any((c or {}).get("iface") == iface for c in (snap.get("csqtt") or [])):
         return "csqtt"
+    if any((m or {}).get("iface") == iface for m in (snap.get("mrtt") or [])):
+        return "mrtt"
     if ((snap.get("interfaces") or {}).get(iface)):                # a real wg/awg interface the node reports
         return iface_type(snaps, node, iface)
     if _WDTT_IFACE_RE.match(str(iface or "")):                     # last resort: a name only WE would have minted
@@ -3581,10 +3608,10 @@ def iface_kind(deps, nodes, snaps, node, iface, declared=""):
 
 
 def is_keyless_kind(kind):
-    """WDTT + csqtt own their interface and mint the client's address (and, for WDTT, its keypair) on connect,
+    """WDTT, csqtt + MRTT own their interface and mint the client's address (and, for WDTT, its keypair) on connect,
     so such a target carries NO browser keypair and NO client address — the panel-owned password IS the
     credential. ONE predicate so every "does this target need a pubkey / an ip / a client config?" gate agrees."""
-    return kind in ("wdtt", "csqtt")
+    return kind in ("wdtt", "csqtt", "mrtt")
 
 
 SMART_DNS_PORT = 5354          # the node's Force-DNS dnsmasq listens on 127.0.0.1 here (swg-noded SMART_DNS_PORT)
@@ -3686,14 +3713,16 @@ def turn_iface_name_error(deps, nodes, snaps, nid, iface, kind):
     found); it was standing in for the checks below, plus "the name alone tells you the kind". The panel no
     longer infers kind from the name (see iface_kind), so the pattern bought nothing but a refusal to name
     your own servers. These are the constraints that were actually load-bearing."""
-    if not _WDTT_ADOPT_IFACE_RE.match(iface or ""):     # the node builds a unit name + a directory from it
+    _name_re = _MRTT_IFACE_RE if kind == "mrtt" else _WDTT_ADOPT_IFACE_RE
+    if not _name_re.match(iface or ""):                 # the node builds a unit name + a directory from it
         return "invalid interface name (letters, digits, - and _; max 15, must start alphanumeric)"
     if is_system_iface(deps, nodes, nid, iface):
         return f"{iface} is a system mesh link"
     n = nodes.get(nid) or {}
-    other = "csqtt" if kind == "wdtt" else "wdtt"
-    if iface in (n.get(other) or {}):
-        return f"{iface} is already a {other.upper()} instance on this node"
+    # One name, one instance: every self-contained family is checked, not just the one this call is not.
+    for other in ("wdtt", "csqtt", "mrtt"):
+        if other != kind and iface in (n.get(other) or {}):
+            return f"{iface} is already a {other.upper()} instance on this node"
     if iface in (n.get(kind) or {}):
         return None                                     # editing an instance we already manage — always allowed
     if ((snaps.get(nid) or {}).get("interfaces") or {}).get(iface):
@@ -3709,15 +3738,18 @@ def mint_keyless_secrets(targets, existing):
 
     One password per keyless KIND, not per target: a peer deployed to wdtt1 AND wdtt2 presents the same
     WDTT password to both (that is what makes them failover alternatives of one identity), and the same
-    peer's csqtt deployments share a second, independent one. Idempotent by design — this runs on create
-    AND on every path that can ADD a target later, and re-minting there would silently revoke the links
-    already in the operator's hands. Returns only the fields to write; {} when nothing new is needed."""
+    peer's csqtt deployments share a second, independent one — as do its MRTT deployments a third. Idempotent
+    by design — this runs on create AND on every path that can ADD a target later, and re-minting there would
+    silently revoke the links already in the operator's hands. Returns only the fields to write; {} when
+    nothing new is needed."""
     kinds = {t.get("type") for t in targets if is_keyless_kind(t.get("type"))}
     out = {}
     if "wdtt" in kinds and not (existing or {}).get("wdtt_password"):
         out["wdtt_password"] = gen_wdtt_password()
     if "csqtt" in kinds and not (existing or {}).get("csqtt_password"):
         out["csqtt_password"] = gen_csqtt_password()
+    if "mrtt" in kinds and not (existing or {}).get("mrtt_password"):
+        out["mrtt_password"] = gen_mrtt_password()
     return out
 
 
@@ -4412,9 +4444,9 @@ def peer_set(roster, pid, fields, now):
     # Block state (declarative access revoke) + expiry (timed revoke) are preserved across every other mutation —
     # an update-target or rekey must not silently un-block or un-expire a peer. Only the block/unblock endpoints
     # and /api/peers/update (expiry) change these. An explicit falsy value (e.g. expiry=0) clears the key.
-    # wdtt_password / vk_hash: a WDTT peer has no browser keypair — its panel-owned `wdtt_password` (custody like
-    # the PSK) IS its credential, and `vk_hash` overrides the user's VK link for its TURN cred. Preserved here so
-    # block/expire/update-target never drop them.
+    # wdtt_password / csqtt_password / mrtt_password / vk_hash: a keyless peer has no browser keypair — its
+    # panel-owned password (custody like the PSK) IS its credential, and `vk_hash` overrides the user's VK link for
+    # its TURN cred. Preserved here so block/expire/update-target never drop them.
     # sub_hide: which CONFIG SOURCES this peer publishes to its subscription (see SUB_SOURCES). Preserved across
     # every other mutation for the same reason as the rest — an update-target must not silently re-publish a
     # source the operator hid.
@@ -4426,7 +4458,7 @@ def peer_set(roster, pid, fields, now):
     # ⚠️ PRESERVED HERE OR IT IS LOST. This rebuild is a whitelist, so a field it does not name is dropped by the next
     # unrelated save — an update-target or a rekey would silently un-private a device, which is the direction that opens
     # something. `if v` also means an explicit False clears the key, which is how it is unset.
-    for k in ("disabled", "disabled_at", "unblock_at", "expiry", "wdtt_password", "csqtt_password", "vk_hash", "sub_hide",
+    for k in ("disabled", "disabled_at", "unblock_at", "expiry", "wdtt_password", "csqtt_password", "mrtt_password", "vk_hash", "sub_hide",
               "routes", "share", "private", "router", "p2p_port"):
         v = fields.get(k, p.get(k))
         if v:
@@ -4493,6 +4525,8 @@ def unassign_peer(p, store_configs, config_dir, now):
         # this the ex-holder's link kept working after their user was deleted, which is exactly what this
         # function exists to prevent — and silently, since the peer looks safely parked from the panel.
         p["csqtt_password"] = gen_csqtt_password()
+    if p.get("mrtt_password"):
+        p["mrtt_password"] = gen_mrtt_password()   # MRTT is keyless the same way — rotate it or the old link survives
     p["modified_at"] = now
     for t in p.get("targets", []):
         if p.get("pubkey"):                        # WG only; a keyless WDTT peer has no stored .conf
@@ -6744,6 +6778,11 @@ def keyless_sources(p, t, idx):
     from the roster: the address is the server's to hand out. Fail closed everywhere the panel cannot see — reason
     `not_reported` (no instance or password in the snapshot, or the password deactivated), `not_running`, `not_connected`
     (no address yet), `unenforced` (the reported build is not in KEYLESS_SHARE_BUILDS for that path), `raw_excluded`."""
+    if _is_mrtt_target(t):
+        # MRTT's read-back carries no per-password address (the contract's row: iface/listen/tun_addr/port/version/
+        # running/passwords count), so nothing here can be vouched for. Fail closed — and never fall through to the
+        # WDTT branch, whose password and instance index are not this family's.
+        return [], "not_reported"
     kind = "csqtt" if _is_csqtt_target(t) else "wdtt"
     inst = idx.get((kind, t.get("iface")))
     pw = p.get("csqtt_password") if kind == "csqtt" else p.get("wdtt_password")
@@ -9910,6 +9949,55 @@ def _csqtt_reply(roster, nodes, node_id, fallback_vk="", snap=None):
             merged.pop("ver", None)
         if _runs.get(iface) in _stay:
             merged.pop("cur_ver", None)
+    return out
+
+
+def desired_mrtt_for_node(roster, nodes, node_id, fallback_vk=""):
+    """The MRTT PASSWORD set the roster assigns to each MRTT instance on one node (twin of desired_csqtt_for_node).
+
+    The password is the peer's roster-owned `mrtt_password`, minted at peer creation exactly like `csqtt_password`.
+    `ports` is the instance's ONE listen port as a string — MRTT's PasswordEntry.Ports is a comma list, and one UDP
+    port is all this server has. `vk_hash` is the same VK hash set csqtt uses, so one account drives both. A
+    BLOCKED/EXPIRED peer is KEPT (is_deactivated/expires_at set) so the server denies cleanly and unblock is instant.
+    Returns {iface: {password: {expires_at, vk_hash, ports, is_deactivated}}}."""
+    insts = ((nodes.get(node_id) or {}).get("mrtt")) or {}
+    if not insts:
+        return {}
+    users = roster.get("users") or {}
+    out = {}
+    for pid, p in (roster.get("peers") or {}).items():
+        if not isinstance(p, dict) or not p.get("mrtt_password"):
+            continue
+        u = users.get(p.get("user_id")) or {}
+        deact = bool(p.get("disabled") or u.get("disabled"))
+        exp = int(p.get("expiry") or 0) or int(u.get("expiry") or 0)
+        vkh = _csqtt_vk_hashes(p, u, fallback_vk)   # csqtt stores a SET here — MRTT wants the identical one
+        for t in p.get("targets", []):
+            if t.get("node") != node_id or t.get("iface") not in insts:
+                continue
+            port = _port_of(str((insts[t["iface"]] or {}).get("listen") or ""))
+            out.setdefault(t["iface"], {})[p["mrtt_password"]] = {
+                "expires_at": exp, "vk_hash": vkh, "ports": port, "is_deactivated": deact}
+    return out
+
+
+def _mrtt_reply(roster, nodes, node_id, fallback_vk=""):
+    """reply["mrtt"] for one node: each instance's config FROM THE NODE STORE + its password set DERIVED FROM THE
+    ROSTER (passwords are roster-owned), plus the PINNED release tag the node installs. The owner `password` and
+    `web_pass` are node-owned → never shipped. Twin of _csqtt_reply without csqtt's lines/fork machinery: MRTT has
+    one implementation and one pinned tag, so `ver` is MRTT_TAG for every instance."""
+    insts = ((nodes.get(node_id) or {}).get("mrtt")) or {}
+    if not insts:
+        return {}
+    derived = desired_mrtt_for_node(roster, nodes, node_id, fallback_vk)
+    out = {}
+    for iface, inst in insts.items():
+        merged = dict(inst or {}); merged["iface"] = iface
+        merged.pop("password", None); merged.pop("web_pass", None)   # node-owned secrets
+        merged.pop("reach", None)                                    # planned into `dev_reach`, never shipped here
+        merged["passwords"] = derived.get(iface) or {}               # authoritative: roster-derived
+        merged["ver"] = MRTT_TAG
+        out[iface] = merged
     return out
 
 
@@ -13625,9 +13713,9 @@ def reserved_conflict(deps, nodes, node, subnet=None, port=None, name=None, keep
 
 
 def _tunnel_networks(node):
-    """A node's WDTT (and RAW) and csqtt subnets, from its record, as [(name, ip_network)] — the subnets it holds that no
-    describe reports. ONE walk for the fleet-unique check at create and the cascade plan's clash guard (T37), so a subnet
-    kind added later is added to both. A RAW subnet is named "<instance> (raw)"."""
+    """A node's WDTT (and RAW), csqtt and MRTT subnets, from its record, as [(name, ip_network)] — the subnets it
+    holds that no describe reports. ONE walk for the fleet-unique check at create and the cascade plan's clash guard
+    (T37), so a subnet kind added later is added to both. A RAW subnet is named "<instance> (raw)"."""
     out = []
     for ifn, w in ((node or {}).get("wdtt") or {}).items():
         for nm, a in ((ifn, (w or {}).get("wg_addr")), (ifn + " (raw)", (w or {}).get("raw_addr"))):
@@ -13638,6 +13726,10 @@ def _tunnel_networks(node):
         if (c or {}).get("tun_addr"):
             with contextlib.suppress(ValueError, TypeError):
                 out.append((ifn, ipaddress.ip_network(str(c["tun_addr"]), strict=False)))
+    for ifn, m in ((node or {}).get("mrtt") or {}).items():
+        if (m or {}).get("tun_addr"):
+            with contextlib.suppress(ValueError, TypeError):
+                out.append((ifn, ipaddress.ip_network(str(m["tun_addr"]), strict=False)))
     return out
 
 
@@ -14767,10 +14859,10 @@ def _node_ports(deps, nodes, nid, skip_exits=False, skip=None):
     internal WG port), mesh links, and wg/awg servers in FOREIGN containers that publish a host port, from BOTH
     the live snapshot AND the desired store (so a just-created but not-yet-reported one still counts). The
     single source of truth for port-collision checks on create/edit.
-    `skip` = the holder being edited, by IDENTITY — ("iface" | "turn" | "wdtt" | "csqtt", name): none of its ports count,
-    its record's or what the node reports. By identity, never by port number: a server whose report differs from its record
-    (a move not applied yet, a restore with no record) is not a clash with itself, and no port it names can hide another
-    holder's claim."""
+    `skip` = the holder being edited, by IDENTITY — ("iface" | "turn" | "wdtt" | "csqtt" | "mrtt", name): none of its
+    ports count, its record's or what the node reports. By identity, never by port number: a server whose report differs
+    from its record (a move not applied yet, a restore with no record) is not a clash with itself, and no port it names
+    can hide another holder's claim."""
     snap = (deps.get("node_snaps") or {}).get(nid) or {}
     node = nodes.get(nid) or {}
     out = {}
@@ -14806,6 +14898,10 @@ def _node_ports(deps, nodes, nid, skip_exits=False, skip=None):
         add(tail(c.get("listen")), ifn + " (csqtt)", ("csqtt", ifn))
     for ifn, c in ents(snap.get("csqtt")):
         add(tail(c.get("listen")), ifn + " (csqtt)", ("csqtt", ifn))
+    for ifn, m in (node.get("mrtt") or {}).items():    # MRTT binds ONE UDP DTLS listen port too (raw TUN)
+        add(tail(m.get("listen")), ifn + " (MRTT)", ("mrtt", ifn))
+    for ifn, m in ents(snap.get("mrtt")):
+        add(tail(m.get("listen")), ifn + " (MRTT)", ("mrtt", ifn))
     for lr in (node.get("links") or {}).values():
         add(lr.get("listen_port"), "a mesh link")
     for x in (snap.get("container_ifaces") or []):
@@ -19240,7 +19336,7 @@ _SNAP_TELEMETRY = ("inet", "cat_rate", "exit_rate")
 # ⚠️ THE CONTAINER **AND** ITS ELEMENTS. Checking only the outer type let `{"awg0": "x"}` through, and the
 # reader that raises is `blk.get("meta")` — one level in. Every reader of these three walks the elements as
 # objects, so that is the shape to insist on.
-_SNAP_STATE = ("interfaces", "wdtt", "csqtt")
+_SNAP_STATE = ("interfaces", "wdtt", "csqtt", "mrtt")
 # …and every other top-level field a reader WALKS, as (container, item): the type a list's entries or an object's values
 # must have, or None for an object read key by key. Each is the shape every swg-noded build sends — the same producer at
 # 1.8.8 and 1.8.9 (build_snapshot), checked against the test fleet's own snapshots — and each, in another shape, raised in
@@ -19248,7 +19344,7 @@ _SNAP_STATE = ("interfaces", "wdtt", "csqtt")
 # PANEL-1c, found by driving every field the readers touch × the wrong types; tests/snap_shape_selftest.py [9] keeps it).
 _SNAP_SHAPE = {
     **dict.fromkeys(("container_ifaces", "csqtt_candidates", "devexit", "exit_candidates", "exits", "iface_candidates",
-                     "node_ip_ifaces", "turn_proxies", "wdtt_dormant"), (list, dict)),
+                     "mrtt_candidates", "node_ip_ifaces", "turn_proxies", "wdtt_dormant"), (list, dict)),
     **dict.fromkeys(("ether_ifaces", "exit_kinds", "ifaces_awaiting_key", "node_ifaces", "node_ips"), (list, str)),
     **dict.fromkeys(("iface_drops", "mesh_health"), (dict, dict)),
     "udp_listen": (list, int),                           # S9e: walked by _host_listen inside reconcile_mesh (review F4)
@@ -19366,7 +19462,7 @@ def _snap_sanitise(snap, nid=""):
     for blk in (snap.get("interfaces") or {}).values():
         if blk.get("meta") and not isinstance(blk["meta"], dict):
             _said("interfaces.*.meta", type(blk.pop("meta")).__name__, "dict")
-    for k in ("wdtt", "csqtt"):
+    for k in ("wdtt", "csqtt", "mrtt"):
         for e in (snap[k] if isinstance(snap.get(k), list) else ()):
             if e.get("listen") and not isinstance(e["listen"], str):
                 _said(k + "[].listen", type(e.pop("listen")).__name__, "str")
@@ -25686,6 +25782,7 @@ def api(method, path, qs, body, deps):
             # CPU cost on a 1-core VM.
             _w = c.get("wdtt") or {}
             _c = c.get("csqtt") or {}
+            _m = c.get("mrtt") or {}
             _ign = set(c.get("ignore_ifaces") or [])
             _ctr_ifaces = [{"name": x.get("name"), "container": x.get("container"),
                             "proto": x.get("proto") or "wg", "address": x.get("address") or "",
@@ -26062,6 +26159,11 @@ def api(method, path, qs, body, deps):
                                                                     "wan_iface", "routing", "routing_exit_ips", "title", "params", "exit_id", "reach", "dns", "dns_orig", "bind_ip", "line",
                                                                     "app_routing", "app_routing_except") if k in ov}
                                       for ifn, ov in _c.items()},
+                        # DESIRED MRTT config (node store) so the SPA edit modal can prefill listen / address / DNS.
+                        # Config fields only — never the owner password / minted access passwords.
+                        "mrtt_cfg": {ifn: {k: (reach_level(ov.get(k)) if k == "reach" else ov.get(k)) for k in ("listen", "tun_addr", "dns", "params",
+                                                                    "max_passwords", "title", "bind_ip", "reach") if k in ov}
+                                      for ifn, ov in _m.items()},
                         "wdtt_restoring": sorted((c.get("wdtt_restore") or {}).keys()),  # identity restores in flight (cleared when the node reports the blessed pubkey)
                         "wdtt_recreating": sorted((c.get("wdtt_recreate") or {}).keys()),  # fresh-identity recreates in flight (vault abandoned)
                         "wdtt_adopting": sorted(k for k, v in _w.items() if (v or {}).get("adopt_foreign")),   # foreign-server take-overs in flight (cleared once the node reports the instance)
@@ -32317,6 +32419,116 @@ def api(method, path, qs, body, deps):
             ev_append(roster_path, "node", nid, "Removed csqtt instance", iface)
         return 200, {"ok": True, "data": {"node": nid, "iface": iface}}
 
+    # ── MRTT endpoints (the third family; parallel to the WDTT/csqtt ones) ────────────────────────────────────
+    if method == "POST" and path == "/api/mrtt/set":
+        # Declarative: create/update an MRTT instance's DESIRED config on a node → node["mrtt"][iface], shipped
+        # every sync; the node reconciles (install / desired.json+SIGHUP / reconfigure). No ack — it IS the state.
+        # Modelled on /api/csqtt/set: same name rules, same port-collision door, same fleet-unique subnet rule.
+        nid = body.get("node") or ""
+        if nid not in nodes:
+            return 404, {"ok": False, "error": "unknown node", "code": "not_found"}
+        iface = (body.get("iface") or "").strip()
+        _ne = turn_iface_name_error(deps, nodes, snaps, nid, iface, "mrtt")   # free-form name; see the helper
+        if _ne:
+            return 400, {"ok": False, "error": _ne, "code": "bad_request"}
+        _insts = nodes[nid].get("mrtt") or {}
+        # Never CREATE onto a name a server we don't manage already holds — the node would find its TUN taken. Only
+        # on create (an existing instance re-reports itself and stays editable), and silent when the node reports no
+        # candidates: the authority is what it saw, and an older node may not implement the list at all.
+        if iface not in _insts:
+            _fsnap = ((deps.get("node_snaps") or {}).get(nid) or {})
+            if any((c or {}).get("iface") == iface for c in (_fsnap.get("mrtt_candidates") or [])):
+                return 400, {"ok": False, **perr("an MRTT server this panel doesn't manage already holds {v1} on this node — adopt it from the node's page to take it over with its users, or pick another name", v1=iface), "code": "iface_taken"}
+        inst = dict(_insts.get(iface) or {}); inst["iface"] = iface
+        for k in ("listen", "tun_addr", "params", "title"):
+            if k in body:
+                v = (body.get(k) or "").strip()
+                if not no_ctrl(v):
+                    return 400, {"ok": False, "error": "control characters are not allowed", "code": "bad_request"}
+                inst[k] = v
+        if "bind_ip" in body:                            # Listen on: an address of the box, or "" = Auto (the node decides)
+            if not bind_ip_ok(body.get("bind_ip")):
+                return 400, {"ok": False, "error": "Listen on must be an IPv4 address of this node, or Auto", "code": "bad_request"}
+            if (body.get("bind_ip") or "").strip():
+                inst["bind_ip"] = body["bind_ip"].strip()
+            else:
+                inst.pop("bind_ip", None)
+        if "dns" in body:                                # client DNS: comma/space separated IPv4, or "" for none
+            _dp = body.get("dns")
+            _dp = _dp if isinstance(_dp, list) else re.split(r"[\s,]+", str(_dp or ""))
+            _dp = [str(x).strip() for x in _dp if str(x).strip()]
+            for _p in _dp:
+                if not turn_dns_usable(_p):
+                    return 400, {"ok": False, **perr("DNS must be IPv4 addresses — {v1} is not one a phone can use.", v1=_p), "code": "bad_request"}
+            inst["dns"] = ",".join(dict.fromkeys(_dp))
+        elif "dns" not in inst:
+            inst["dns"] = MRTT_DEFAULT_DNS
+        if "max_passwords" in body:
+            try: inst["max_passwords"] = int(body.get("max_passwords") or 0) or MRTT_DEFAULT_MAXPW
+            except (TypeError, ValueError): return 400, {"ok": False, "error": "max_passwords must be an integer", "code": "bad_request"}
+        elif "max_passwords" not in inst:
+            inst["max_passwords"] = MRTT_DEFAULT_MAXPW
+        if not valid_hostport(inst.get("listen") or ""):
+            return 400, {"ok": False, "error": "listen must be host:port, e.g. 0.0.0.0:56010", "code": "bad_request"}
+        # tun_addr: a HOST address in a /16–/24 (never the network address, never a .255 last octet — MRTT hands
+        # the rest of the range to clients, so the server's own address must be one it can keep).
+        try:
+            _ti = ipaddress.ip_interface(inst.get("tun_addr") or "")
+            _tok = (_ti.version == 4 and 16 <= _ti.network.prefixlen <= 24
+                    and _ti.ip != _ti.network.network_address and str(_ti.ip).rsplit(".", 1)[1] != "255")
+        except (TypeError, ValueError):
+            _tok = False
+        if not _tok:
+            return 400, {"ok": False, "error": "tun_addr must be an IPv4 CIDR /16–/24 with a host address (not the network or broadcast address), e.g. 10.66.72.1/24", "code": "bad_request"}
+        # the UDP listen port must not collide with any other interface / proxy / WDTT / csqtt / MRTT on the node
+        _cur = _insts.get(iface) or {}
+        _own = []
+        if ":" in str(_cur.get("listen") or ""):
+            _own.append(str(_cur["listen"]).rsplit(":", 1)[1])
+        _dtls = _port_of(inst.get("listen"))
+        if _dtls and (_pr := p2p_pool_refusal(_dtls, keep=_own + _running_ports(deps, nid, "mrtt", iface))):   # (as WDTT: the conflict check by identity)
+            return 400, {"ok": False, "error": _pr, "code": "bad_request"}
+        if _dtls:
+            _lc = _port_conflict(deps, nodes, nid, _dtls, own=_own, me=("mrtt", iface))
+            if _lc:
+                return 400, {"ok": False, **perr("listen port {v1} is already used by {v2} on this node — pick another port", v1=_dtls, v2=_lc), "code": "bad_request"}
+        # tun_addr subnets must be unique across the fleet (mesh + routing key on subnet), like interfaces / WDTT / csqtt.
+        fc = subnet_fleet_conflict(deps, nodes, inst["tun_addr"], skip_node=nid, skip_iface=iface)
+        if fc:
+            return 400, {"ok": False, "error": fc, "code": "bad_request"}
+        nodes[nid].setdefault("mrtt", {})[iface] = inst
+        nodes_save(deps["nodes_path"], nodes)
+        ev_append(roster_path, "node", nid, "Set MRTT instance", iface)
+        return 200, {"ok": True, "data": {"node": nid, "iface": iface}}
+
+    if method == "POST" and path == "/api/mrtt/remove":
+        # Drops the instance AND every peer target pointing at it — a target addresses a deployment by interface
+        # NAME, so leaving one behind would silently re-attach it to whatever took the name next (as csqtt does).
+        nid = body.get("node") or ""; iface = (body.get("iface") or "").strip()
+        if nid not in nodes:
+            return 404, {"ok": False, "error": "unknown node", "code": "not_found"}
+        c = nodes[nid].get("mrtt") or {}
+        if iface in c:
+            c.pop(iface, None)
+            if c: nodes[nid]["mrtt"] = c
+            else: nodes[nid].pop("mrtt", None)
+            nodes[nid].setdefault("mrtt_delete", {})[iface] = {"at": int(time.time())}   # EXPLICIT removal (absence is not an instruction)
+            nodes_save(deps["nodes_path"], nodes)
+            roster = roster_load(roster_path); changed = False
+            for pid in list(roster["peers"].keys()):
+                p = roster["peers"][pid]
+                kept = [t for t in p.get("targets", []) if not (t.get("node") == nid and t.get("iface") == iface)]
+                if len(kept) != len(p.get("targets", [])):
+                    changed = True
+                    if kept:
+                        p["targets"] = kept; p["modified_at"] = int(time.time())
+                    else:
+                        del roster["peers"][pid]
+            if changed:
+                roster_save(roster_path, roster)
+            ev_append(roster_path, "node", nid, "Removed MRTT instance", iface)
+        return 200, {"ok": True, "data": {"node": nid, "iface": iface}}
+
     if method == "POST" and path == "/api/csqtt-peer/create":
         # A keyless csqtt peer: the panel mints ONE per-peer access password (its identity — csqtt mints the device
         # keypair keyed on it). Targets = one or more csqtt* instances (multi-server failover). Shipped by _csqtt_reply.
@@ -34699,6 +34911,18 @@ class Handler(BaseHTTPRequestHandler):
                 if _cdel: node["csqtt_delete"] = _cdel
                 else: node.pop("csqtt_delete", None)
                 with contextlib.suppress(Exception): nodes_save(Handler.deps["nodes_path"], nodes)
+        # …and MRTT's, for the same reason: a removal entry that is never acked rides every reply for the rest of
+        # the node's life, and an operator reusing the iface name gets "remove" and "create" in the same reply.
+        _mdel = node.get("mrtt_delete") or {}
+        if _mdel:
+            _mlive = {(m or {}).get("iface") for m in (snap.get("mrtt") or [])}
+            _mdone = [i for i in list(_mdel) if i not in _mlive]
+            if _mdone:
+                for i in _mdone:
+                    _mdel.pop(i, None)
+                if _mdel: node["mrtt_delete"] = _mdel
+                else: node.pop("mrtt_delete", None)
+                with contextlib.suppress(Exception): nodes_save(Handler.deps["nodes_path"], nodes)
         # An interface can become managed WITHOUT an adopt: a re-install or a bare<->docker convert rebuilds the
         # node's config.json from what is on disk. The ignore entry then outlives the thing it was about. Use the
         # node's OWN managed set as the signal — never mere absence from the candidate list, which also happens
@@ -36020,6 +36244,7 @@ class Handler(BaseHTTPRequestHandler):
         _fb_vk = str(((Handler.deps.get("panel_settings") or {}) if Handler.deps else {}).get("vk_link") or "")
         _wdtt_des = _wdtt_reply(roster, nodes, nid, _fb_vk)
         _csqtt_des = _csqtt_reply(roster, nodes, nid, _fb_vk, snap)
+        _mrtt_des = _mrtt_reply(roster, nodes, nid, _fb_vk)
         # Take over a wg/awg server running in ANOTHER container (Amnezia). One-shot, like the adoption
         # markers above: the node stops that container and stands the same server up natively, then reports
         # what it found so the peers can be imported. Sent only while the request is live.
@@ -36098,6 +36323,12 @@ class Handler(BaseHTTPRequestHandler):
                                 "wdtt_remove": sorted(set((nodes.get(nid) or {}).get("wdtt_delete") or {}) - set(_wdtt_des or {})),
                                 "csqtt": _csqtt_des,   # csqtt instances (raw-TUN) — parallel to wdtt; declarative, node reconciles
                                 "csqtt_remove": sorted(set((nodes.get(nid) or {}).get("csqtt_delete") or {}) - set(_csqtt_des or {})),
+                                # MRTT (the third family): the key is ABSENT when this node has no instance — an empty
+                                # dict must never appear, and an older node ignores the unknown key. `mrtt_remove` is
+                                # the explicit teardown, exactly as csqtt's (absence is not an instruction).
+                                **({"mrtt": _mrtt_des} if _mrtt_des else {}),
+                                **({"mrtt_remove": sorted(set(node.get("mrtt_delete") or {}) - set(_mrtt_des or {}))}
+                                   if node.get("mrtt_delete") else {}),
                                 "iface_key": node.get("iface_key") or {},   # per-iface {restore|rebaseline} keypair requests
                                 # ⚠️ EVERY PUBLIC KEY `slot()` BUILDS HAS TO LEAVE HERE. `devexit` did not, and
                                 # that made the WHOLE device-exit datapath unreachable: the panel computed the
