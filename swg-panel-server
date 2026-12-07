@@ -25587,11 +25587,12 @@ def tots_max_payload(body):
 def tots_api(path, body):
     """Translate operator calls to the co-located ToTS management API."""
     room = os.environ.get("SWG_TOTS_TELEMOST_URL")
+    workspace_enabled = os.environ.get("SWG_TOTS_VK_WORKSPACE") == "1"
     token = os.environ.get("TOTS_ADMIN_TOKEN")
     wb_chat = os.environ.get("SWG_TOTS_WB_CHAT") == "1"
     max_provider = os.environ.get("SWG_TOTS_MAX") == "1"
     providers = (["telemost"] if room else []) + (["wb-chat"] if wb_chat else []) + (
-        ["max"] if max_provider else [])
+        ["max"] if max_provider else []) + (["vk-workspace"] if workspace_enabled else [])
     if not token or not providers:
         return 503, {"ok": False, "error": "ToTS is not configured", "code": "tots_disabled"}
 
@@ -25623,6 +25624,16 @@ def tots_api(path, body):
                     request.update(tots_max_payload(body))
                 except ValueError as exc:
                     return 400, {"ok": False, "error": str(exc), "code": "bad_request"}
+            elif provider == "vk-workspace" and workspace_enabled:
+                link = body.get("call_link")
+                if not isinstance(link, str) or not re.fullmatch(
+                    r"https://calls\.myteam\.mail\.ru/join/[a-zA-Z0-9_-]{1,128}/*", link.strip()
+                ):
+                    return 400, {"ok": False, "error": "A VK Workspace guest call link is required", "code": "bad_request"}
+                workspace_room = link.strip()
+                request.update(provider="vk-workspace", provider_data={
+                    "vk-workspace": {"call_links": [workspace_room.rstrip("/")]},
+                })
             elif provider == "telemost" and room:
                 request.update(provider="telemost", provider_data={"telemost": {"join_link": room}})
             else:

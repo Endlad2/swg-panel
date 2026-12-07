@@ -81,6 +81,13 @@ For WB Chat, build `tots-server` from the ToTS workspace with
 `TOTS_WB_CHAT_BUILD_DIR` along with `TOTS_PUBLIC_HOST`. A Telemost meeting is optional.
 `GET /api/tots/status` lists the available providers in `data.providers`.
 
+Enable VK Workspace with `TOTS_VK_WORKSPACE=1` and `TOTS_PUBLIC_HOST`.
+Call `POST /api/tots/configs/create` with `provider: "vk-workspace"` and
+`call_link: "https://calls.myteam.mail.ru/join/<code>"`, alongside the device
+ID, password and validity period. The panel forwards the guest invitation as
+`provider_data["vk-workspace"]["call_links"]`. Create a meeting and copy its
+guest invitation from [VK Workspace Calls](https://app.workspace.vk.ru/calls).
+
 MAX runs on the client's own session: the account *and* the group live in the
 client's browser profile (desktop) or WebView (phones). The panel never sees
 either, so a MAX config carries no provider data at all. Enable it with

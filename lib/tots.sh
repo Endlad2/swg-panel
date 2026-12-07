@@ -3,10 +3,7 @@
 # directly when adding ToTS to an already installed panel.
 set -euo pipefail
 
-revision=c30712f1f5968a22132bf09a641c31b73fe768e5
-release=26.02.12.19.44
-release_sha=989775758634f85250626baa75ed622936662491b1727a91e6e20cd6752bd28d
-archive_sha=446adfcf2d7373e4bbfc53ae0822c252bedbc8ec4c20bbd584a877f5e09cf4cd
+revision=53a729273106c5869d2a83c605c8bbc122e5a6ae
 tots_dir=/opt/swg-tots
 envfile=/etc/swg-tots/server.env
 unit=/etc/systemd/system/swg-tots.service
@@ -21,6 +18,7 @@ fail(){ echo "ToTS: $*" >&2; exit 1; }
 
 public_ip=${TOTS_PUBLIC_HOST:-}
 room=${TOTS_TELEMOST_URL:-}
+workspace_enabled=${TOTS_VK_WORKSPACE:-}
 build_dir=${TOTS_WB_CHAT_BUILD_DIR:-}
 max_enabled=${TOTS_MAX:-0}
 limit=${PANEL_MAX_USERS:-0}
@@ -34,10 +32,18 @@ if [[ -z "$room" && -r "$envfile" ]]; then
 fi
 [[ -z "$room" || "$room" =~ ^https://telemost\.(yandex\.com|yandex\.ru|360\.yandex\.ru)/j/[0-9]+/?$ ]] ||
   fail "TOTS_TELEMOST_URL must be a Yandex Telemost meeting URL"
+if [[ -z "$workspace_enabled" && -r "$envfile" ]]; then
+  workspace_enabled=$(sed -n 's/^SWG_TOTS_VK_WORKSPACE=//p' "$envfile")
+fi
+workspace_enabled=${workspace_enabled:-0}
+[[ "$workspace_enabled" =~ ^[01]$ ]] || fail "TOTS_VK_WORKSPACE must be 0 or 1"
 [[ "$limit" =~ ^[0-9]{1,9}$ ]] || fail "PANEL_MAX_USERS must be a nonnegative integer"
 [[ -n "$prefix" || "$EUID" == 0 ]] || fail "run as root or use --dry-run"
 
 wb_chat=0
+if [[ -r "$envfile" ]] && grep -qx 'SWG_TOTS_WB_CHAT=1' "$envfile"; then
+  wb_chat=1
+fi
 installed_revision=$(cat "$tots_dir/revision" 2>/dev/null || true)
 if [[ -r "$envfile" && -z "${TOTS_MAX:-}" ]]; then
   max_enabled=$(sed -n 's/^SWG_TOTS_MAX=//p' "$envfile")
@@ -51,11 +57,12 @@ if [[ -n "$build_dir" ]]; then
   wb_chat=1
 elif [[ "$installed_revision" =~ ^wb-chat-[0-9a-f]{64}$ &&
         -x "$tots_dir/tots-server" && -x "$tots_dir/setup-network.sh" ]]; then
-  revision=$installed_revision
+  # Replace a legacy staged binary when enabling Workspace.
+  if [[ "$workspace_enabled" == 0 ]]; then revision=$installed_revision; fi
   wb_chat=1
 fi
-[[ -n "$room" || "$wb_chat" == 1 || "$max_enabled" == 1 ]] ||
-  fail "set TOTS_WB_CHAT_BUILD_DIR, TOTS_MAX=1 or configure a Telemost meeting"
+[[ -n "$room" || "$workspace_enabled" == 1 || "$wb_chat" == 1 || "$max_enabled" == 1 ]] ||
+  fail "set TOTS_WB_CHAT_BUILD_DIR, TOTS_MAX=1, TOTS_VK_WORKSPACE=1 or configure a Telemost meeting"
 
 write_file(){
   local path="$prefix$1" mode="$2" stage
@@ -80,16 +87,9 @@ if [[ -z "$prefix" ]]; then
     fi
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    artifact=tots-server-x86_64-unknown-linux-gnu.tar.gz
     binary="$work/tots-server"; network="$work/setup-network.sh"
     if [[ -n "$build_dir" ]]; then
       binary="$build_dir/tots-server"; network="$build_dir/setup-network.sh"
-    elif [[ "$(uname -m)" == x86_64 ]]; then
-      curl --fail --silent --show-error --location --retry 3 --max-time 120 \
-        "https://github.com/Endlad2/ToTS/releases/download/$release/$artifact" -o "$work/server.tar.gz"
-      printf '%s  %s\n' "$release_sha" "$work/server.tar.gz" | sha256sum --check --status ||
-        fail "the ToTS release checksum does not match"
-      tar -xzf "$work/server.tar.gz" -C "$work" ./tots-server ./setup-network.sh
     fi
     if [[ ! -x "$binary" ]] || ! "$binary" --version >/dev/null 2>&1; then
       command -v cc >/dev/null || {
@@ -97,12 +97,16 @@ if [[ -z "$prefix" ]]; then
         apt-get update -qq
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential
       }
-      curl --fail --silent --show-error --location --retry 3 --max-time 120 \
-        "https://codeload.github.com/Endlad2/ToTS/tar.gz/$revision" -o "$work/source.tar.gz"
-      printf '%s  %s\n' "$archive_sha" "$work/source.tar.gz" | sha256sum --check --status ||
-        fail "the ToTS source archive checksum does not match"
-      mkdir "$work/source"
-      tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components=1
+      command -v git >/dev/null || {
+        command -v apt-get >/dev/null || fail "install Git to fetch the pinned ToTS source"
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git
+      }
+      git init -q "$work/source"
+      git -C "$work/source" fetch --quiet --depth=1 https://github.com/Endlad2/ToTS.git "$revision"
+      [[ "$(git -C "$work/source" rev-parse FETCH_HEAD)" == "$revision" ]] ||
+        fail "the downloaded ToTS revision does not match"
+      git -C "$work/source" checkout --quiet --detach "$revision"
       cargo=$(command -v cargo || true)
       if [[ -z "$cargo" && -x "$HOME/.cargo/bin/cargo" ]]; then cargo="$HOME/.cargo/bin/cargo"; fi
       if [[ -z "$cargo" ]]; then
@@ -135,6 +139,7 @@ TOTS_API_LISTEN=127.0.0.1:9080
 TOTS_DB=/var/lib/swg-tots/tots.db
 TOTS_ADMIN_TOKEN=$token
 SWG_TOTS_TELEMOST_URL=$room
+SWG_TOTS_VK_WORKSPACE=$workspace_enabled
 SWG_TOTS_WB_CHAT=$wb_chat
 SWG_TOTS_MAX=$max_enabled
 SWG_PANEL_MAX_USERS=$limit
