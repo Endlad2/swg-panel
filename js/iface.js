@@ -32,7 +32,8 @@ import { orphCount, OnlinePeersTag, peersView, searchMatch, DropsPop, DropsFigur
 import { confirmRestoreInterface, confirmRestoreAllInterfaces, confirmRebuildInterface, brokenIface, openRecreateRekey, fmtDate } from "./peer-actions.js";
 import { TurnProxiesBlock, turnEnabled, WDTT_COLOR, wdttRestoreIdentity, wdttRecreateFresh,
          WdttDeleteSheet, openEditWdtt, CsqttDeleteSheet, openEditCsqtt, ForkTag, shownTitle,
-         enabledTurnForks, useListenState, ListenHint, ListenNotice, ListenOnField, turnDialFallback, CsqttVersionField, CSQTT_DEFAULT_LINE, csqttRunLine } from "./turn.js";
+         enabledTurnForks, useListenState, ListenHint, ListenNotice, ListenOnField, turnDialFallback, CsqttVersionField, CSQTT_DEFAULT_LINE, csqttRunLine,
+         csqttForkLines, csqttForkDefaultLine } from "./turn.js";
 import { PeerGrid, NodeRail } from "./grids.js";
 import { openCreatePeer } from "./sheets-crud.js";
 import { h, Fragment } from "preact";
@@ -1353,12 +1354,17 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
   const sugCsqttNet = suggestSubnet(node);
   const sugCsqttListen = suggestPort(node, "turn");
   const [maxPw, setMaxPw] = useState("500");
-  // csqtt fork picker. One fork ships today (amurcanov), but people are building others and the catalog is
-  // already fork-shaped — so the instance carries its fork from the start rather than being retrofitted later.
+  // csqtt fork picker. The csqtt FAMILY has two forks now — amurcanov's csqtt and RoVS (Endlad2's 2.5.3 rebrand, same
+  // kind and wire) — so this picker is where the operator chooses which server software implements the instance. It
+  // matters beyond the label: the two publish DIFFERENT binaries and offer different LINES (csqtt 2.1 + 2.5, RoVS 2.5
+  // only), which is why the Version field below follows the picked fork rather than a panel-wide list.
   const _csqttForks = enabledTurnForks().filter(f => f.kind === "csqtt");
   const csqttOk = turnEnabled() && nrec.turn_manage && nrec.turn_arch_ok !== false && _csqttForks.length > 0;
   const [cfork, setCfork] = useState((_csqttForks[0] || {}).id || "csqtt");
-  const [cline, setCline] = useState(CSQTT_DEFAULT_LINE);   // csqtt version — new servers start on 2.1 (docs/CSQTT-LINES-PLAN.md §8)
+  const [cline, setCline] = useState(csqttForkDefaultLine((_csqttForks[0] || {}).id || "csqtt"));   // a new server starts on ITS fork's default line
+  // The line the form would post: a fork switch (csqtt ↔ RoVS) can leave `cline` on a line the new fork has no build
+  // for (2.1 on RoVS), and posting that would be a 400 — so it falls back to the picked fork's own default (RoVS: 2.5).
+  const cLineEff = csqttForkLines(cfork).includes(cline) ? cline : csqttForkDefaultLine(cfork);
   const isCsqtt = proto === "csqtt";
   // MRTT — csqtt's sibling, offered as a third self-contained kind: ONE UDP listen, one tun_addr, NO fork and no
   // internal WG port (it is a raw TUN), a DNS string and a password cap. It has no forks at all (exactly one pinned
@@ -1497,7 +1503,7 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
       if (maxPw.trim() && !/^\d+$/.test(maxPw.trim())) return fail(T("Max passwords must be a number."));
       const _lHost = ipPickerVal(hostSel, hostCustom).trim() || "0.0.0.0";
       r = await api.csqttSet({ node, iface: nm, tun_addr: subnetServerAddr(subnet.trim()), listen: _lHost + ":" + (port.trim() || "46000"),
-        fork: cfork, max_passwords: maxPw.trim() || "500", block: blk, reach, ...(pin ? { bind_ip: pin } : {}), ...(cline !== CSQTT_DEFAULT_LINE ? { line: cline } : {}), ...egressBody(eg) });
+        fork: cfork, max_passwords: maxPw.trim() || "500", block: blk, reach, ...(pin ? { bind_ip: pin } : {}), ...(cLineEff !== CSQTT_DEFAULT_LINE ? { line: cLineEff } : {}), ...egressBody(eg) });
     } else if (isMrtt) {
       // MRTT interface: ONE record — /api/mrtt/set, the endpoint the instance page edits too. Raw-TUN like csqtt, so
       // no fork and no internal WG port; the form takes the SUBNET and the server lives on the first host (.1), which
@@ -1621,7 +1627,7 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
         <div class="field"><label>${T("Server fork")}</label><${Dropdown} value=${cfork} onChange=${v => setCfork(v)} options=${forkOpts(_csqttForks)} ariaLabel=${T("Server fork")}/><div class="hint">${T("Which csqtt server implements this instance")}</div></div>
         <div class="field"><label>${T("Max users")} <span class="faint" style="text-transform:none;letter-spacing:0">${T("— optional")}</span></label><input value=${maxPw} onInput=${e => setMaxPw(e.target.value)} placeholder="500"/><div class="hint">${T("Cap on simultaneous access passwords · blank = 500")}</div></div>
       </div>
-      <${CsqttVersionField} node=${node} value=${cline} onChange=${setCline}/>` : null}
+      <${CsqttVersionField} node=${node} value=${cLineEff} onChange=${setCline} fork=${cfork}/>` : null}
       ${isMrtt ? html`<div class="row2">
         <div class="field"><label>${T("Endpoint host / IP")}</label>
           <${IpPicker} ips=${ips} sel=${hostSel} setSel=${setHostSel} custom=${hostCustom} setCustom=${setHostCustom} placeholder=${T("vpn.xyz.com or 203.0.113.7")}/>

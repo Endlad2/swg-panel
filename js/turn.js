@@ -772,7 +772,7 @@ export function turnEnabled() { return !(Store.panelSettings && Store.panelSetti
 // PANEL_SETTINGS_DEFAULTS["enabled_turn_forks"] server-side; it lived as three separate literals and two of them
 // had fallen behind, hiding wdttplus and xxcipherx — two of the four WDTT servers we build and publish.
 export const TURN_FORKS_DEFAULT = ["WINGS-N", "MYSOREZ", "samosvalishe", "anton48", "Moroka8",
-                            "amurcanov", "ildarmaga", "wdttplus", "xxcipherx", "csqtt", "qwdtt"];
+                            "amurcanov", "ildarmaga", "wdttplus", "xxcipherx", "csqtt", "rovs", "qwdtt"];
 // The enabled fork ids — the stored list (else the default) — and every HIDDEN fork, which has no switch to tick: the
 // Overview's traffic-by-fork row reads this, so a proxy of a hidden fork a node still runs keeps its traffic there
 // whatever the stored list says. The pickers filter hidden forks out again (enabledTurnForks).
@@ -1090,13 +1090,15 @@ export function useTurnClients(fork, commitRef, initialOs, initialLine) {
   useStore();
   const f = turnForkList().find(x => x.id === fork) || {};
   const cmap = (Store.turnCatalog && Store.turnCatalog.clients) || {};
-  // csqtt's two lines do not speak to each other, so each has its own default (operator, 2026-10-29): 2.1's is stored under
-  // "csqtt", 2.5's under "csqtt@2.5". The switch exists only while more than one line is on offer, or a server already runs
-  // a line other than 2.1 — a one-line panel sees exactly what it saw before.
-  const isCsq = fork === "csqtt";
-  const linesOn = isCsq && (csqttLinesOn() || (Store.nodes || []).some(n => Object.values(n.csqtt_cfg || {}).some(c => c && c.line && c.line !== CSQTT_DEFAULT_LINE)));
-  const [line, setLineRaw] = useState(linesOn && initialLine === "2.5" ? "2.5" : CSQTT_DEFAULT_LINE);
-  const dkey = isCsq && line === "2.5" ? "csqtt@2.5" : fork;                   // the turn_client_default key this line's choice lives under
+  // csqtt's lines do not speak to each other, so each has its own default (operator, 2026-10-29): the DEFAULT line's is
+  // stored under the fork id ("csqtt"), another line's under "<fork>@<line>" ("csqtt@2.5"). The switch exists only while
+  // more than one line is on offer for THIS fork, or a server already runs a line other than its default — a one-line
+  // panel (and every RoVS fork, which has exactly one) sees exactly what it saw before.
+  const isCsq = (f.kind || "turn") === "csqtt";   // ANY fork of the kind: RoVS is one too, and its apps are picked the same way
+  const _fdef = isCsq ? csqttForkDefaultLine(fork) : CSQTT_DEFAULT_LINE;
+  const linesOn = isCsq && (csqttLinesOn(fork) || (Store.nodes || []).some(n => Object.values(n.csqtt_cfg || {}).some(c => c && c.line && c.line !== _fdef)));
+  const [line, setLineRaw] = useState(isCsq && initialLine && csqttForkLines(fork).includes(initialLine) ? initialLine : _fdef);
+  const dkey = isCsq && line !== _fdef ? fork + "@" + line : fork;              // the turn_client_default key this line's choice lives under
   const speaks = cid => (((cmap[cid] || {}).csqtt_lines) || [CSQTT_DEFAULT_LINE]).includes(line);
   const byOs = {};
   _OS_TABS.forEach(([o]) => { byOs[o] = pickerEntries(f, o).filter(en => !linesOn || speaks(en.cid)); });   // rich entries, native-first; a csqtt line lists only its apps
@@ -1457,8 +1459,9 @@ export function ForkVersionPanel({ f, commitRef, onDirty }) {
   // nodes running this fork + the installed version (shared per fork on a node) + the service/iface list to act on
   const running = {};
   for (const [nid, snap] of Object.entries(Store.stats || {})) {
-    // csqtt: one binary per (node, VERSION) — a node running 2.1 and 2.5 is two rows, each with its own build and hold
-    if (csqtt) { for (const c of (snap.csqtt || [])) if (c && c.iface) { const ln = c.line || CSQTT_DEFAULT_LINE, k = ln === CSQTT_DEFAULT_LINE ? nid : nid + "@" + ln;
+    // csqtt: one binary per (node, FORK, VERSION) — a node running 2.1 and 2.5 is two rows, each with its own build and
+    // hold, and a node running RoVS is a row of the RoVS board (never of csqtt's: the two publish different binaries).
+    if (csqtt) { for (const c of (snap.csqtt || [])) if (c && c.iface && ((c.fork || "").trim() || "csqtt") === fork) { const ln = c.line || csqttForkDefaultLine(fork), k = ln === csqttForkDefaultLine(fork) ? nid : nid + "@" + ln;
       const m = running[k] = running[k] || { version: "", ids: [], node: nid, line: ln }; if (c.version) m.version = c.version; m.ids.push(c.iface); } }
     else if (wdtt) { for (const w of (snap.wdtt || [])) if (w && w.fork === fork && w.iface) { const m = running[nid] = running[nid] || { version: "", ids: [] }; if (w.version) m.version = w.version; m.ids.push(w.iface); } }
     else { for (const tp of (snap.turn_proxies || [])) if (tp.service && turnFork(tp.service) === fork) { const m = running[nid] = running[nid] || { version: "", ids: [] }; if (tp.version) m.version = tp.version; m.ids.push(tp.service); } }
@@ -1467,13 +1470,13 @@ export function ForkVersionPanel({ f, commitRef, onDirty }) {
   const nids = Object.keys(running).sort((a, b) => Store.byNode(nodeOf(a), nodeOf(b)) || a.localeCompare(b));
   const [vmap, setVmap] = useState({});   // nid -> versions[] (newest-first). ONLY the version list loads async.
   const [sel, setSel] = useState({});     // nid -> user override; absent = the actual hold (heldOf) — so the dropdown shows the right value on open, no "latest" flash
-  const heldOf = k => { const r = running[k] || {}; return (Store.turnHolds[nodeOf(k)] || {})[r.line && r.line !== CSQTT_DEFAULT_LINE ? fork + "@" + r.line : fork] || ""; };   // sync, from /api/state → correct current selection immediately
+  const heldOf = k => { const r = running[k] || {}; return (Store.turnHolds[nodeOf(k)] || {})[r.line && r.line !== csqttForkDefaultLine(fork) ? fork + "@" + r.line : fork] || ""; };   // sync, from /api/state → correct current selection immediately
   const curSel = nid => (nid in sel ? sel[nid] : heldOf(nid));
   const key = nids.join(",");
   useEffect(() => { let live = true; (async () => {
     const out = {};
     for (const nid of nids) {
-      if (csqtt) { const r = await api.csqttVersions({ node: nodeOf(nid), iface: running[nid].ids[0] || "" }); if (r && r.ok) out[nid] = r.data.versions || []; }   // one binary per (node, version): the iface names the version
+      if (csqtt) { const r = await api.csqttVersions({ node: nodeOf(nid), iface: running[nid].ids[0] || "", fork, line: running[nid].line || "" }); if (r && r.ok) out[nid] = r.data.versions || []; }   // one binary per (node, fork, version): the iface names both
       else if (wdtt) { const r = await api.wdttVersions({ node: nid, iface: running[nid].ids[0] || "", fork }); if (r && r.ok) out[nid] = r.data.versions || []; }
       else { const r = await api.turnVersions({ owner, node: nid, fork }); if (r && r.ok) out[nid] = (r.data.tags || []).map(t => t.tag); }
     }
@@ -1506,7 +1509,7 @@ export function ForkVersionPanel({ f, commitRef, onDirty }) {
     return html`<div class="fvp-node" key=${nid}>
       <div class="fvp-head">
         <span class="fvp-dot" style=${"background:" + (Store.nodeColor(nodeOf(nid)) || "var(--ink)")}></span>
-        <b class="fvp-nm">${Store.nodeName(nodeOf(nid))}</b>${csqtt && (csqttLinesOn() || running[nid].line !== CSQTT_DEFAULT_LINE) ? html` <span class="faint">csqtt ${running[nid].line}</span>` : null}
+        <b class="fvp-nm">${Store.nodeName(nodeOf(nid))}</b>${csqtt && (csqttLinesOn(fork) || running[nid].line !== csqttForkDefaultLine(fork)) ? html` <span class="faint">csqtt ${running[nid].line}</span>` : null}
         <span class="fvp-ver">${T("Installed")} <span class="mono">${inst}</span>${running[nid].ids.length > 1 ? html` · <span class="faint">${plural(running[nid].ids.length, "server")}</span>` : ""}</span>
         ${held ? html`<span class="tg" style=${"color:var(--" + (mismatch ? "dangling" : "warn") + ");background:color-mix(in srgb,var(--" + (mismatch ? "dangling" : "warn") + ") 16%,transparent)"}>${T("held · {v1}", { v1: held })}</span>` : null}
       </div>
@@ -1900,7 +1903,7 @@ export function SetupTurnSheet({ node, forwardIface }) {
       </div>
       <${ListenOnField} node=${node} value=${pin} onChange=${setPin}/>
       <${ListenNotice} st=${lst}/>
-      ${isCsqtt ? html`<${CsqttInstanceBody} node=${node} snap=${snap} saveRef=${csqttSaveRef} setBusy=${setBusy} setMsg=${setMsg} fail=${fail}/>`
+      ${isCsqtt ? html`<${CsqttInstanceBody} node=${node} snap=${snap} saveRef=${csqttSaveRef} setBusy=${setBusy} setMsg=${setMsg} fail=${fail} fork=${fork}/>`
        : isWdtt ? html`<${WdttInstanceBody} node=${node} snap=${snap} saveRef=${wdttSaveRef} setBusy=${setBusy} setMsg=${setMsg} fail=${fail}/>` : html`<${Fragment}>
       <div class="field"><label>${T("Forwards to")}</label>
         <${Dropdown} className="selwrap" value=${fwd} onChange=${v => setFwd(v)} ariaLabel=${T("Forward to")}
@@ -2440,19 +2443,58 @@ export const CSQTT_COLOR = "#F97316";
 //    The panel offers the versions (Store.csqttLines); with one on offer there is no control anywhere — unless a server
 //    already runs another one, which stays visible. A node says which it can run (snap.csqtt_lines) — an older one can
 //    run only 2.1, and the panel refuses the rest there.
+//    ⚠️ PER FORK. "csqtt" is amurcanov's (2.1 + 2.5); RoVS is a rebrand of csqtt 2.5.3, so it has ONE line and NO
+//    switch. Every accessor below takes the fork first and only falls back to the panel-wide Store.csqttLines for a
+//    caller that names none — that list IS csqtt's, and using it for RoVS would offer 2.1, a protocol its clients do
+//    not speak.
 export { CSQTT_DEFAULT_LINE };   // defined in turn-catalog.js (ui.js reads it too)
-// A server's version as the PANEL reads its record (swg-panel-server _csqtt_line_of): a line no longer on offer is 2.1, which is
-// what the node is sent — so the card never says "switching" to a version nothing moves to (q189 SPA-11: a record left naming
-// a stand-in line read "switching" for ever).
-export const csqttLineOf = cfg => { const l = String((cfg && cfg.line) || "").trim(); return (Store.csqttLines || []).includes(l) ? l : CSQTT_DEFAULT_LINE; };
-export const csqttLinesOn = () => (Store.csqttLines || []).length > 1;
+// The lines a csqtt-kind FORK offers, display order. ⚠️ csqtt ITSELF reads Store.csqttLines FIRST — the panel-wide
+// list every part of the SPA has always used for it — and only then the served catalog's per-fork copy (the two are
+// derived from the same panel setting, so they agree in production; keeping the old source first is what makes
+// csqtt behave byte-for-byte as it did). Any OTHER fork (RoVS) reads its own catalog entry, then the offline
+// fallback: a static file must never override what the panel actually offers.
+export const csqttForkLines = fork => {
+  const id = fork || "csqtt";
+  const cat = Store.turnCatalog;
+  const served = (cat && Array.isArray(cat.servers) && cat.servers.length)
+    ? cat.servers.find(x => x && x.id === id) : null;
+  if (id === "csqtt") {
+    if ((Store.csqttLines || []).length) return Store.csqttLines;
+    if (served && Array.isArray(served.csqtt_lines) && served.csqtt_lines.length) return served.csqtt_lines;
+    return [CSQTT_DEFAULT_LINE];
+  }
+  if (served && Array.isArray(served.csqtt_lines) && served.csqtt_lines.length) return served.csqtt_lines;
+  const fb = TURN_FORKS_FALLBACK.find(x => x.id === id);
+  if (fb && Array.isArray(fb.csqtt_lines) && fb.csqtt_lines.length) return fb.csqtt_lines;
+  return (Store.csqttLines || []).length ? Store.csqttLines : [CSQTT_DEFAULT_LINE];
+};
+// The line a NEW server of this fork runs: the fork's own default (RoVS: 2.5, its only line), else 2.1.
+export const csqttForkDefaultLine = fork => {
+  const id = fork || "csqtt";
+  if (id === "csqtt") return CSQTT_DEFAULT_LINE;   // csqtt's default has always been 2.1 — never re-derived
+  const cat = Store.turnCatalog;
+  const served = (cat && Array.isArray(cat.servers) && cat.servers.length)
+    ? cat.servers.find(x => x && x.id === id) : null;
+  const d = String((served && served.csqtt_default_line) || (TURN_FORKS_FALLBACK.find(x => x.id === id) || {}).csqtt_default_line || "").trim();
+  if (d) return d;
+  return csqttForkLines(id)[0] || CSQTT_DEFAULT_LINE;
+};
+// A server's version as the PANEL reads its record (swg-panel-server _csqtt_line_of): a line its FORK no longer offers is
+// that fork's default, which is what the node is sent — so the card never says "switching" to a version nothing moves to
+// (q189 SPA-11: a record left naming a stand-in line read "switching" for ever).
+export const csqttLineOf = cfg => {
+  const l = String((cfg && cfg.line) || "").trim(), fork = (cfg && cfg.fork) || "csqtt";
+  return csqttForkLines(fork).includes(l) ? l : csqttForkDefaultLine(fork);
+};
+// Is there a version CHOICE for this fork? One line on offer = none anywhere (a RoVS server has no switch at all).
+export const csqttLinesOn = fork => csqttForkLines(fork).length > 1;
 const csqttNodeLines = node => (Store.stats[node] || {}).csqtt_lines || [CSQTT_DEFAULT_LINE];
 // What each version means to the people on it.
 // csqtt 2.1 and 2.5 do not speak to each other, either way (csqtt25 rig, 2026-10-16): an app connects only to a server
 // of its own line. A switch keeps the users and their passwords, but every device needs the app of the new line; the
 // iPhone app (Anton48) and the other third-party apps speak 2.1 only.
-const csqttLineNote = l => l === CSQTT_DEFAULT_LINE ? T("Stable. For the csqtt {v1} apps, iPhone included.", { v1: l })
-  : T("Needs the csqtt {v1} app on every device. No {v2} app connects to it, the iPhone app included.", { v1: l, v2: CSQTT_DEFAULT_LINE });
+const csqttLineNote = (l, def) => l === (def || CSQTT_DEFAULT_LINE) ? T("Stable. For the csqtt {v1} apps, iPhone included.", { v1: l })
+  : T("Needs the csqtt {v1} app on every device. No {v2} app connects to it, the iPhone app included.", { v1: l, v2: def || CSQTT_DEFAULT_LINE });
 // The switch as the node reports it: `want` = what the panel asked, `run` = what the server runs, `failed` = why the
 // node put it back (it reverts a version that will not start, and waits for a Restart or a new build to try again).
 // `blocked` = asked for a version this node cannot run (a record carried to an older node): it never moves until the
@@ -2460,11 +2502,13 @@ const csqttLineNote = l => l === CSQTT_DEFAULT_LINE ? T("Stable. For the csqtt {
 export function csqttSwitchState(node, iface) {
   const cfg = (((Store.nodes || []).find(n => n.id === node) || {}).csqtt_cfg || {})[iface] || {};
   const c = ((Store.stats[node] || {}).csqtt || []).filter(Boolean).find(x => x.iface === iface) || {};
-  const want = csqttLineOf(cfg), run = c.line || CSQTT_DEFAULT_LINE;
+  const fork = (cfg && cfg.fork) || (c && c.fork) || "csqtt";
+  const def = csqttForkDefaultLine(fork);
+  const want = csqttLineOf(cfg), run = c.line || def;
   const failed = c.line_failed && c.line_failed.line === want ? c.line_failed : null;
   const moving = want !== run && !failed && !!c.iface;
   const blocked = moving && !csqttNodeLines(node).includes(want);
-  return { want, run, failed, blocked, switching: moving && !blocked };
+  return { want, run, failed, blocked, switching: moving && !blocked, fork, def };
 }
 // The line a csqtt server RUNS, for its fork badge ("amurcanov 2.5"): the two lines speak different protocols, so the
 // version is part of what the server is — shown in the badge rather than on a line of its own (operator, 2026-10-16).
@@ -2474,40 +2518,48 @@ export const csqttRunLine = (node, iface) => {
   const seen = ((Store.stats[node] || {}).csqtt || []).some(x => x && x.iface === iface);
   return seen ? s.run : s.want;
 };
-export function CsqttVersionField({ node, value, onChange }) {
-  if (!csqttLinesOn() && value === CSQTT_DEFAULT_LINE) return null;
+export function CsqttVersionField({ node, value, onChange, fork }) {
+  // `fork` names whose lines these are: csqtt has two (2.1, 2.5) and RoVS one (2.5). A single-line fork renders
+  // NOTHING — there is no version to pick, and offering one would only be a choice between 2.5 and itself.
+  const def = csqttForkDefaultLine(fork);
+  const lines = csqttForkLines(fork);
+  if (!csqttLinesOn(fork) && value === def) return null;
   const can = csqttNodeLines(node);
-  const ids = (Store.csqttLines || []).includes(value) ? (Store.csqttLines || []) : [...(Store.csqttLines || []), value];
+  const ids = lines.includes(value) ? lines : [...lines, value];
   const opts = ids.map(id => ({ value: id, label: "csqtt " + id,
     ...(id !== value && !can.includes(id) ? { refuse: T("Update this node to run csqtt {v1}.", { v1: id }) } : {}) }));
-  const old = !can.some(l => l !== CSQTT_DEFAULT_LINE);
+  const old = !can.some(l => l !== def);
   return html`<div class="field"><label>${T("Version")}</label>
     <${Dropdown} value=${value} onChange=${onChange} options=${opts} ariaLabel=${T("Version")}/>
-    <div class="hint">${old ? T("Update this node to run another csqtt version.") : csqttLineNote(value)}</div></div>`;
+    <div class="hint">${old ? T("Update this node to run another csqtt version.") : csqttLineNote(value, def)}</div></div>`;
 }
-// App routing is every line's but 2.1's — as the panel stores it (/api/csqtt/set drops the rule on 2.1). Saving a server
-// onto a line without it, where no switch confirmation runs (that line already runs), asks first: the rule is dropped.
-export const csqttArLine = line => (line || CSQTT_DEFAULT_LINE) !== CSQTT_DEFAULT_LINE;
-export const csqttArDropAsk = (cfg, line) => !csqttArLine(line) && !!(cfg && (cfg.app_routing || (cfg.app_routing_except || []).length));
+// App routing is every line's but the fork's DEFAULT one — as the panel stores it (/api/csqtt/set drops the rule on
+// csqtt's 2.1). Saving a server onto a line without it, where no switch confirmation runs (that line already runs),
+// asks first: the rule is dropped.
+export const csqttArLine = (line, fork) => (line || csqttForkDefaultLine(fork)) !== csqttForkDefaultLine(fork);
+export const csqttArDropAsk = (cfg, line, fork) => !csqttArLine(line, fork) && !!(cfg && (cfg.app_routing || (cfg.app_routing_except || []).length));
 // Ask before a switch: the server restarts, its users keep their passwords, and every device needs the new line's app.
-function confirmCsqttSwitch(node, iface, cfg, from, to, onConfirm) {
+function confirmCsqttSwitch(node, iface, cfg, from, to, onConfirm, fork) {
   const n = ghostPeers(node, iface).length;
-  const arOn = csqttArDropAsk(cfg, CSQTT_DEFAULT_LINE);
+  const def = csqttForkDefaultLine(fork);
+  const arOn = csqttArDropAsk(cfg, def, fork);
   pushModal(html`<${ConfirmSheet} title=${T("Switch to csqtt {v1}?", { v1: to })} confirmLabel=${T("Switch to {v1}", { v1: to })} warn=${true}
     body=${n ? T("The server restarts on csqtt {v1}. Its {v2} keep their passwords, but every device needs the csqtt {v1} app: a csqtt {v3} app cannot connect to it. If {v1} won't start, the node puts the server back on {v3} by itself.", { v1: to, v2: plural(n, "user"), v3: from })
       : T("The server restarts on csqtt {v1}. If it won't start, the node puts the server back on {v2} by itself.", { v1: to, v2: from })}
-    note=${!csqttArLine(to) ? (arOn ? html`<p class="hint">${T("Its App routing is removed: csqtt {v1} has none.", { v1: to })}</p>` : null)
+    note=${!csqttArLine(to, fork) ? (arOn ? html`<p class="hint">${T("Its App routing is removed: csqtt {v1} has none.", { v1: to })}</p>` : null)
       : !n ? null : html`<p class="hint">${T("The iPhone app (Anton48) does not connect to csqtt {v1}: iPhone users lose access until you switch back.", { v1: to })}</p>`}
     onConfirm=${onConfirm}/>`);
 }
 // The questions a version change asks before `go` saves it — one place for both sheets that offer the Version (the
-// csqtt-proxy modal and the csqtt interface sheet). A switch away from what runs asks first; going back to the 2.1 that
-// already runs restarts nothing, and asks only when the App routing it cannot keep would go. False = nothing to ask.
+// csqtt-proxy modal and the csqtt interface sheet). A switch away from what runs asks first; going back to the fork's
+// default line that already runs restarts nothing, and asks only when the App routing it cannot keep would go.
+// False = nothing to ask.
 // `sw` is the switch state the sheet shows (csqttSwitchState), so the question is about what the operator is looking at;
 // `cfg` is the record as the save leaves it (the csqtt interface sheet's App routing draft over the stored one).
 export function askCsqttLine(sw, node, iface, cfg, line, go) {
-  if (line !== sw.run) { confirmCsqttSwitch(node, iface, cfg, sw.run, line, go); return true; }
-  if (csqttArDropAsk(cfg, line)) {
+  const fork = (sw && sw.fork) || (cfg && cfg.fork) || "csqtt";
+  if (line !== sw.run) { confirmCsqttSwitch(node, iface, cfg, sw.run, line, go, fork); return true; }
+  if (csqttArDropAsk(cfg, line, fork)) {
     pushModal(html`<${ConfirmSheet} title=${T("Remove App routing?")} confirmLabel=${T("Remove and save")} warn=${true}
       body=${T("Its App routing is removed: csqtt {v1} has none.", { v1: line })} onConfirm=${go}/>`);
     return true;
@@ -2531,7 +2583,10 @@ export const CsqttLineNotices = ({ sw, dirty }) => dirty ? null : html`
   ${sw.blocked ? html`<div class="notice warn"><${Ic} i="warn"/><span>${T("This node can't run csqtt {v1}, so the server stays on {v2}. Update the node, or pick {v2}.", { v1: sw.want, v2: sw.run })}</span></div>` : null}
   ${sw.failed ? html`<div class="notice warn"><${Ic} i="warn"/><span>${T("Switching to csqtt {v1} failed: {v2}. The server is back on {v3}. Restart the service to try again, or pick {v3} to stay there.", { v1: sw.want, v2: sw.failed.why || T("it did not start"), v3: sw.run })}</span></div>` : null}`;
 
-export function CsqttInstanceBody({ node, snap, saveRef, setBusy, setMsg, fail }) {
+export function CsqttInstanceBody({ node, snap, saveRef, setBusy, setMsg, fail, fork }) {
+  // `fork` is the fork the sheet's picker holds: its LINES decide what a new server can run, and its default is what
+  // the Version field starts on. RoVS has one line (2.5) and no 2.1, so nothing here can offer it — the panel would
+  // refuse it anyway (/api/csqtt/set), and a create that posted it would only come back as a 400.
   const used = (() => {
     const ifaces = new Set(), subs = new Set(), ports = new Set();
     Object.entries(snap.interfaces || {}).forEach(([n, b]) => { const p = parseInt((b.meta || {}).listen_port, 10); if (p) ports.add(p); });
@@ -2545,12 +2600,18 @@ export function CsqttInstanceBody({ node, snap, saveRef, setBusy, setMsg, fail }
   const [iface, setIface] = useState(nextIface);
   const [subnet, setSubnet] = useState(nextSubnet);
   const [adv, setAdv] = useState(false);
-  const [line, setLine] = useState(CSQTT_DEFAULT_LINE);   // new servers start on 2.1 (plan §8 Q1)
+  const [line, setLine] = useState(csqttForkDefaultLine(fork));   // a new server starts on ITS fork's default line
+  // The fork can change while this body is mounted (the sheet's picker): a line the new fork does not offer — 2.1 on
+  // RoVS — falls back to that fork's default, so the form can never post a (fork, line) pair the panel refuses.
+  const effLine = csqttForkLines(fork).includes(line) ? line : csqttForkDefaultLine(fork);
   saveRef.current = async (lhost, lport, pin) => {
     const _ne = turnIfaceNameError(node, iface, "csqtt"); if (_ne) return fail(_ne);
     if (!/^\d{1,3}(\.\d{1,3}){3}\/24$/.test(subnet.trim())) return fail(T("Subnet must be an IPv4 /24 CIDR (e.g. 10.66.67.1/24)."));
     setBusy(true); setMsg({ k: "work", t: T("creating csqtt server… (the node installs it on its next sync)") });
-    const r = await api.csqttSet({ node, iface: iface.trim(), tun_addr: subnet.trim(), listen: lhost + ":" + lport, max_passwords: 500, stopped: false, ...(pin ? { bind_ip: pin } : {}), ...(line !== CSQTT_DEFAULT_LINE ? { line } : {}) });
+    // `fork` is always named (the record is fork-shaped), and so is `line` whenever it is not csqtt's absent 2.1: a RoVS
+    // server's record carries line "2.5", which is what the node needs to pick its binary slot.
+    const r = await api.csqttSet({ node, iface: iface.trim(), tun_addr: subnet.trim(), listen: lhost + ":" + lport, max_passwords: 500, stopped: false,
+      ...(fork ? { fork } : {}), ...(pin ? { bind_ip: pin } : {}), ...(effLine !== CSQTT_DEFAULT_LINE ? { line: effLine } : {}) });
     if (!r.ok) return fail(srvText(r) || T("Request failed."));
     closeModal(); Store.apply(); await Store.poll();
     toast(T("csqtt server requested — the node installs it on its next sync. Add users from Peers."), "ok");
@@ -2563,7 +2624,7 @@ export function CsqttInstanceBody({ node, snap, saveRef, setBusy, setMsg, fail }
       </div>
       <div class="hint">${T("csqtt owns its own raw-IP TUN interface — users attach to it directly (no forwards-to). It mints each user's address on connect; add + manage users from Peers.")}</div>
     </div>
-    <${CsqttVersionField} node=${node} value=${line} onChange=${setLine}/>
+    <${CsqttVersionField} node=${node} value=${effLine} onChange=${setLine} fork=${fork}/>
     <${Disclosure} title=${T("Advanced — built-in interface")} open=${adv} onToggle=${() => setAdv(a => !a)}>
       <div class="field"><label>${T("col|Interface")}</label><input value=${iface} onInput=${e => setIface(e.target.value)} placeholder="csqtt1" autocomplete="off"/></div>
       <div class="field"><label>${T("Tunnel subnet")}</label><input value=${subnet} onInput=${e => setSubnet(e.target.value)} placeholder="10.66.67.1/24" autocomplete="off"/>
@@ -2692,7 +2753,7 @@ export function CsqttManageSheet({ node, c: c0 }) {
     </div>
     <${ListenOnField} node=${node} value=${pin} onChange=${setPin}/>
     <${ListenNotice} st=${lst}/>
-    <${CsqttVersionField} node=${node} value=${line} onChange=${setLine}/>
+    <${CsqttVersionField} node=${node} value=${line} onChange=${setLine} fork=${cfg.fork || "csqtt"}/>
     <${CsqttLineNotices} sw=${sw} dirty=${lineDirty}/>
     <div class="field"><label>${T("Forwards to")}</label><div class="ro-field ro-act"><span class="mono">${iface} · ${c.tun_addr || "raw TUN"}</span> <span class="faint ro-note" title=${T("— self-contained (its own raw-IP tunnel)")}>${T("— self-contained (its own raw-IP tunnel)")}</span><button class="btn btn-mini" disabled=${blocked} title=${T("Egress, routing & filters")} onClick=${() => pushModal(html`<${EditCsqttSheet} node=${node} iface=${iface} pick=${lineDirty ? line : null}/>`)}><${Ic} i="pencil"/> ${T("Edit interface")}</button></div></div>
     <${Disclosure} title=${T("Server parameters")} summary=${html`<span class="faint">${T("tag|advanced")}</span>`} open=${srvOpen} onToggle=${() => setSrvOpen(o => !o)}>
@@ -2873,7 +2934,7 @@ export function EditCsqttSheet({ node, iface, pick }) {
   if (clickKey.current === null) clickKey.current = clickNow;
   dirtyRef.current = arNow !== arKey.current || axNow !== axKey.current || clickNow !== clickKey.current || !!lineDirty;
   const sw = csqttSwitchState(node, iface);
-  const is25 = csqttArLine(lineDirty ? line : cfg.line);              // the line it will run: App routing follows a switch
+  const is25 = csqttArLine(lineDirty ? line : cfg.line, cfg.fork || "csqtt");   // the line it will run: App routing follows a switch
   const [msg, setMsg] = useState(null); const [busy, setBusy] = useState(false);
   const doSave = async () => {
     // sent before the sheet closes (q189 SPA-3): a refusal stays here, in the panel's words, with every edit kept
@@ -2906,7 +2967,7 @@ export function EditCsqttSheet({ node, iface, pick }) {
       <div class="field"><label>${T("csqtt server")}</label>
         <div class="ro-field" style="display:flex;align-items:center;gap:10px"><span class="mono">${cfg.title || "csqtt"}</span><span class="grow"></span><span class="mono">${oldListen || "—"}</span></div>
         <div class="hint">${T("Endpoint & listen port are edited from the csqtt-proxy modal.")}</div></div>
-      <${CsqttVersionField} node=${node} value=${line} onChange=${setLine}/>
+      <${CsqttVersionField} node=${node} value=${line} onChange=${setLine} fork=${cfg.fork || "csqtt"}/>
     </div>
     <${CsqttLineNotices} sw=${sw} dirty=${lineDirty}/>
     <${EgressPicker} node=${node} value=${eg} onChange=${setEg} noRules=${true}/>

@@ -76,7 +76,12 @@ ALLOWED_CHUNKS = {
 }
 ALLOWED_VALUES = {
     "type chips and product names": {"wg", "wg?", "awg", "awg?", "wdtt", "csqtt", "WDTT", "MRTT", "turn", "t", "raw TUN", "CLI",
-                                     "awg 3.1"},   # the phone's interface summary chip (S13)
+                                     "awg 3.1",          # the phone's interface summary chip (S13)
+                                     # a csqtt-family server's badge falls back to its KIND when the fork
+                                     # names no product; a fork that DOES name one (RoVS) renders its
+                                     # catalog `product`, never a literal (screen-settings.js
+                                     # `${f.product || "CSQTT"}`).
+                                     "CSQTT"},
     "values handed to a function, not rendered by the template": {
         "user",                                             # a noun for plural() / pluralWord()
         "empty", "unassigned",                              # status ids for lifecycleIcon() / badgeWithReason()

@@ -56,7 +56,7 @@ import { classifyAll } from "./classify.js";   // the one grammar — CustomList
 import { customCaps, customTargets, rulesToRows, rowsToRules, adoptRows, PORTS_MAX_TOKENS } from "./rulerows.js";   // what a list record holds — preact-free, so it is gated
 import {
   TURN_FORKS_DEFAULT, TurnCollectedIps, openRosterCheck, openServerClients, openServerDefaults,
-  turnDialFallback, turnForkPlatforms, turnUpdateTarget, turnUpdating,
+  turnDialFallback, turnForkPlatforms, turnUpdateTarget, turnUpdating, csqttForkDefaultLine,
 } from "./turn.js";
 import {
   IgnoredIfacesCard, openIfaceEditor, AwgGenField, Awg3Grid, AWG3_EDIT_COLS, MeshGenField,
@@ -2182,10 +2182,12 @@ export function PanelSettingsScreen() {
   // forks own their interface so they live in snap.wdtt / snap.csqtt (keyed by the instance's `fork`), and don't
   // report a binary version yet → show "installed" so a deployed one reads as used, not T("not yet used").
   // csqtt was missing here, so a node running two csqtt servers still showed that fork as never used.
-  // This row is csqtt 2.1's — the version this panel's check compares against. A server on another csqtt version
-  // (docs/CSQTT-LINES-PLAN.md) has its own build, latest and hold: it updates from the header badge and the fork's
-  // "Version, rollback" panel, and must not read here as a 2.1 server behind 2.1's newest build.
-  const csqttOtherLine = w => !!(w && w.kind === "csqtt" && w.line && w.line !== "2.1");
+  // This row is the fork's DEFAULT line — the version this panel's check compares against (2.1 for csqtt, 2.5 for
+  // RoVS, whose only line it is). A server on another csqtt version (docs/CSQTT-LINES-PLAN.md) has its own build,
+  // latest and hold: it updates from the header badge and the fork's "Version, rollback" panel, and must not read
+  // here as a server behind its default line's newest build. ⚠️ The default comes from the FORK: hardcoding 2.1
+  // would count every RoVS server (always 2.5) as "another line" and hide it from its own fork row.
+  const csqttOtherLine = w => !!(w && w.kind === "csqtt" && w.line && w.line !== csqttForkDefaultLine(w.fork));
   // the rows of Settings → Turn proxies: every visible fork, and a hidden one while a node still runs it — so the operator
   // keeps its users' app, client knobs, version and colour (MYSOREZ, Moroka8, xxcipherx, hidden 2026-10-14)
   const settingsForks = () => turnForkList().filter(f => !f.hidden || forkNodeStates(f.id, true).length);
@@ -3128,7 +3130,7 @@ const sectionLabel = k => ({
               ${f.kind === "wdtt"
                 ? html`<span class="tg tg-wdtt">WDTT</span>`
                 : f.kind === "csqtt"
-                ? html`<span class="tg tg-csqtt">CSQTT</span>`
+                ? html`<span class="tg tg-csqtt">${f.product || "CSQTT"}</span>`   // the PRODUCT, not the kind: RoVS is a csqtt-family server whose name is its own
                 : html`<${Fragment}><span class="tg tg-wg">wg</span>${forkSupportsAwg(f.id) ? html`<span class="tg tg-awg">awg</span>` : null}<//>`}
             </span>
             ${(() => {

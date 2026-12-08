@@ -1572,6 +1572,25 @@ CSQTT_DEFAULT_LINE = "2.1"
 # whose host number is .2–.250 (its own address would be handed to a client) — such a server is sent .1 of its /24
 # (_csqtt_tun_for_line). 2.5.1-2 and 2.5.1 stay listed for a rollback.
 CSQTT_LINES = {CSQTT_DEFAULT_LINE: CSQTT_BUILDS, "2.5": [("2.5.3", "csqtt-2.5.3"), ("2.5.1-2", "csqtt-2.5.1-2"), ("2.5.1", "csqtt-2.5.1")]}
+# ── RoVS (Endlad2/RoVS) — the SECOND fork of the csqtt family (kind "csqtt"), beside amurcanov/csqtt ─────────────
+# RoVS is a REBRAND of csqtt 2.5.3, not a new family: the server is wire-compatible (CSQTT-WIRE-3) and takes the same
+# flags (--iface --tun-addr --no-web --desired --no-nat --max-passwords --listen --config-dir --password), so a peer,
+# its roster-owned csqtt_password, the reply channel and every line/hold rule are csqtt's — the catalog entry only
+# names the product (RoVS) and its author (Endlad2). What is NOT csqtt's is the BINARY: RoVS publishes its own
+# release (server-linux-<arch>, static musl, tag = a timestamp like "2026.12.08.22.30", the LATEST file in the repo
+# holds it), and it has ONE line — 2.5 — because its server IS 2.5.3: there is no RoVS 2.1 build, and a 2.1 server is
+# a different protocol its clients do not speak. So a fork here is a BUILD and BINARY-SLOT dimension only.
+ROVS_OWNER = "Endlad2/RoVS"
+# ⚠️ THE RELEASE TAG GOES HERE — a bare timestamp ("2026.12.08.23.15"), the exact GitHub release tag of RoVS's
+# `server-linux-amd64` / `server-linux-arm64` assets (the repo's LATEST file holds it verbatim; there is NO prefix,
+# unlike csqtt's "csqtt-<ver>"). RoVS also has no author-version numbering of its own: the build stamp IS the version,
+# so ROVS_BUILDS pairs it with itself — `_csqtt_current_version("2.5", "rovs")` and `_csqtt_tag_for(v, "rovs")` both
+# come back as that tag. While it is "", ROVS_BUILDS is EMPTY: no `ver` is ever shipped and no install/rollback is
+# offered (the same rule _wdtt_unbuilt enforces for a WDTT fork we no longer build), so a panel that knows about RoVS
+# cannot make a node chase a release that does not exist yet. Fill it in the SAME change that publishes the tag,
+# never before — every entry here is a promise that the asset can be fetched.
+ROVS_TAG = "2026.12.08.20.45"   # the RoVS release the server binaries were published under
+ROVS_BUILDS = [(ROVS_TAG, ROVS_TAG)] if ROVS_TAG else []
 def _csqtt_tun_for_line(addr):
     """The --tun-addr a 2.5 server is sent. 2.5.3 does not start on a host number in .2–.250 (the client range): such an
     address becomes .1 of the same /24 — the same subnet, so routing, mesh and the fleet's uniqueness check are untouched,
@@ -1590,29 +1609,78 @@ def _csqtt_standin(spec):
     if _CSQTT_LINE_RE.match(line) and line not in CSQTT_LINES and builds:   # never over a released line (2.1, 2.5)
         CSQTT_LINES[line] = builds
 _csqtt_standin(os.environ.get("SWG_CSQTT_STANDIN", ""))
-def _csqtt_line_of(rec):                      # an instance record's line (absent / unknown = 2.1: every pre-lines server)
-    l = str((rec or {}).get("line") or "").strip()
-    return l if l in CSQTT_LINES else CSQTT_DEFAULT_LINE
+def _csqtt_fork_of(rec):                      # the fork an instance record names (absent = "csqtt": every record written before forks)
+    return str((rec or {}).get("fork") or "").strip() or "csqtt"
+def _csqtt_lines_for(fork):
+    """{line: [(ver, tag)]} this FORK offers, display order. "csqtt" is the panel's own build set (CSQTT_LINES, 2.1 +
+    2.5). "rovs" has ONE line — 2.5, its server being csqtt 2.5.3 — so 2.1 is listed with NO builds: a line the fork
+    knows and never offers, which is what makes it un-selectable rather than silently mapped onto 2.5. An unknown fork
+    gets {} and therefore resolves to nothing (no build, no tag), never to csqtt's."""
+    f = (fork or "").strip() or "csqtt"
+    if f == "csqtt":
+        return CSQTT_LINES
+    if f == "rovs":
+        return {CSQTT_DEFAULT_LINE: [], "2.5": ROVS_BUILDS}
+    return {}
+def _csqtt_default_line(fork="csqtt"):
+    """The line a NEW server of this fork runs. csqtt's is 2.1 (what every pre-lines server is); RoVS's is 2.5 — its
+    only line, so its "default" is not the panel's absent value (2.1) and a record names it explicitly."""
+    return "2.5" if (fork or "").strip() == "rovs" else CSQTT_DEFAULT_LINE
+def _csqtt_line_of(rec):
+    """An instance record's line, resolved against ITS OWN fork (absent / unknown = that fork's default: 2.1 for
+    csqtt, 2.5 for RoVS). A line the fork does not OFFER — no such line, or one with no builds — is not a line this
+    panel can run, so it reads as the default too."""
+    rec = rec or {}
+    fork = _csqtt_fork_of(rec)
+    lines = _csqtt_lines_for(fork)
+    l = str(rec.get("line") or "").strip()
+    return l if (l in lines and lines.get(l)) else _csqtt_default_line(fork)
 def _csqtt_row(snap, iface):                  # this server's row in a node report, or None
     return next((c for c in ((snap or {}).get("csqtt") or []) if isinstance(c, dict) and c.get("iface") == iface), None)
 def _csqtt_run_line(snap, iface, rec):
-    """The line a server RUNS — its node's report (the symlink), else its record, else 2.1. The update rows and the
-    fork Version panel are built from the report, so every hold and build list is resolved the same way: during a
-    pending or failed switch the record names the line ASKED for, and a hold set by it would land on the wrong binary.
-    Raw — it can be a line this panel does not offer."""
-    return str((_csqtt_row(snap, iface) or {}).get("line") or (rec or {}).get("line") or CSQTT_DEFAULT_LINE)
-def _csqtt_hold_svc(line):                    # turn-holds key: 2.1 keeps the one it always had
-    return "fork:csqtt" if line == CSQTT_DEFAULT_LINE else "fork:csqtt@" + line
-def _csqtt_current_version(line=CSQTT_DEFAULT_LINE):
-    b = CSQTT_LINES.get(line) or []
+    """The line a server RUNS — its node's report (the symlink), else its record, else that fork's default. The update
+    rows and the fork Version panel are built from the report, so every hold and build list is resolved the same way:
+    during a pending or failed switch the record names the line ASKED for, and a hold set by it would land on the wrong
+    binary. Raw — it can be a line this panel does not offer."""
+    return str((_csqtt_row(snap, iface) or {}).get("line") or (rec or {}).get("line") or _csqtt_default_line(_csqtt_fork_of(rec)))
+def _csqtt_hold_svc(line, fork="csqtt"):
+    """turn-holds key for a (fork, line). Byte-identical to what csqtt always had — "fork:csqtt" is 2.1, "fork:csqtt@2.5"
+    the other line — and a second fork gets its own id ("fork:rovs", "fork:rovs@<line>") so one fork's hold can never
+    pin the other's binary."""
+    f = (fork or "").strip() or "csqtt"
+    if line == _csqtt_default_line(f):
+        return "fork:" + f
+    return "fork:" + f + "@" + line
+def _csqtt_current_version(line=CSQTT_DEFAULT_LINE, fork="csqtt"):
+    b = (_csqtt_lines_for(fork) or {}).get(line) or []
     return b[0][0] if b else ""
-CSQTT_MIRROR_OWNER = "amurcanov/csqtt"        # the mirror KEY the node asks under — NOT where the binary lives
-def _csqtt_tag_for(ver):                      # our release tag for an author version ("" / "csqtt" -> current 2.1 build), any line
-    if not CSQTT_BUILDS:
+# The mirror KEY the node asks under — NOT necessarily where the binary lives. csqtt's is amurcanov/csqtt and its bytes
+# come from OUR build repo; RoVS publishes its own release, so its key IS its repo (and _turn_asset_url must send a node
+# asking under it to Endlad2/RoVS, never to WDTT_BUILD_REPO — we do not compile RoVS).
+_CSQTT_MIRROR_OWNER = {"csqtt": "amurcanov/csqtt", "rovs": ROVS_OWNER}
+def _csqtt_mirror_owner(fork="csqtt"):
+    return _CSQTT_MIRROR_OWNER.get((fork or "").strip() or "csqtt", _CSQTT_MIRROR_OWNER["csqtt"])
+def _csqtt_fork_of_owner(owner):              # catalog owner -> csqtt-kind fork id ("" for anything else)
+    return next((f for f, o in _CSQTT_MIRROR_OWNER.items() if o == (owner or "").strip()), "")
+# The single-owner name csqtt's mirror key had before the family grew a second fork. Kept because it reads as "csqtt's
+# own key" everywhere it is used (and because callers outside this file still name it): new code asks
+# _csqtt_mirror_owner(fork), which answers per fork.
+CSQTT_MIRROR_OWNER = _CSQTT_MIRROR_OWNER["csqtt"]
+def _csqtt_unbuilt(fork):
+    """A csqtt-kind fork with no build of ours to install — RoVS before its first release is cut (ROVS_TAG empty).
+    Same rule as _wdtt_unbuilt: no `ver` reaches a node and no update row is offered, so a server already running
+    keeps the binary it has instead of being sent after a download that does not exist."""
+    return not any(b for b in (_csqtt_lines_for(fork) or {}).values())
+def _csqtt_tag_for(ver, fork="csqtt"):
+    """Our release tag for an author version on a fork ("" / "csqtt" / the fork id -> that fork's current build), any
+    line. "" when the fork has no current build — a fork with nothing published resolves to nothing."""
+    lines = _csqtt_lines_for(fork)
+    cur = lines.get(_csqtt_default_line(fork)) or []
+    if not cur:
         return ""
-    if not ver or ver == "csqtt":
-        return CSQTT_BUILDS[0][1]
-    for builds in CSQTT_LINES.values():
+    if not ver or ver == "csqtt" or ver == (fork or "").strip():
+        return cur[0][1]
+    for builds in lines.values():
         for v, tag in builds:
             if v == ver:
                 return tag
@@ -1650,10 +1718,17 @@ def _turn_asset_url(owner, tag, arch):    # the immutable per-tag release asset 
     #   https://github.com/amurcanov/csqtt/releases/download/2.0.1/server-linux-amd64   → 404, on any network.
     # The node's only source for csqtt is this mirror, so that 404 was the whole reason a csqtt server would never
     # install — reported to the operator as "panel mirror has no build yet", which read like we had not published it.
-    if owner == CSQTT_MIRROR_OWNER:
-        rtag = _csqtt_tag_for(tag)
+    # ⚠️ ONLY csqtt ITSELF. Another csqtt-kind fork (RoVS) publishes its OWN release — its assets are not in
+    # WDTT_BUILD_REPO — so it must fall through to the last branch below, which asks its own repo at the tag it
+    # published. Resolving `tag` through _csqtt_tag_for keeps that a tag, never a version we made up.
+    if _csqtt_fork_of_owner(owner) == "csqtt":
+        rtag = _csqtt_tag_for(tag, "csqtt")
         if rtag:
             return "https://github.com/" + WDTT_BUILD_REPO + "/releases/download/" + rtag + "/server-linux-" + arch
+    _cf = _csqtt_fork_of_owner(owner)
+    if _cf:
+        rtag = _csqtt_tag_for(tag, _cf) or tag   # its own release: the tag its workflow published, never a version
+        return "https://github.com/" + owner + "/releases/download/" + rtag + "/server-linux-" + arch
     return "https://github.com/" + owner + "/releases/download/" + tag + "/server-linux-" + arch
 
 def _turn_sha256_file(path):
@@ -1722,7 +1797,10 @@ def _turn_bins_needed():
         add(owner, _wdtt_current_version(fork) or None)
     for _cl in CSQTT_LINES:                   # every line's current build — 2.1's alone would let the prune take 2.5's
         if CSQTT_LINES[_cl]:
-            add(CSQTT_MIRROR_OWNER, _csqtt_current_version(_cl))
+            add(_csqtt_mirror_owner("csqtt"), _csqtt_current_version(_cl))
+    for _cl in (_csqtt_lines_for("rovs") or {}):   # …and each other csqtt-kind fork's (RoVS): a fork's own owner, so its
+        if _csqtt_current_version(_cl, "rovs"):    # release is never pruned while a server is asked to run it
+            add(_csqtt_mirror_owner("rovs"), _csqtt_current_version(_cl, "rovs"))
     add(MRTT_OWNER, MRTT_TAG)                 # MRTT's one pinned release: the binary every MRTT server is asked to run
     for k, v in (_turn_holds_load() or {}).items():
         rest = str(k).partition("|")[2]
@@ -1730,9 +1808,15 @@ def _turn_bins_needed():
         if rest.startswith("wdtt:"):
             add(wdtt_owner.get(rest[5:]), tag)
         elif rest == "fork:csqtt" or rest.startswith("fork:csqtt@"):
-            add(CSQTT_MIRROR_OWNER, tag)
+            add(_csqtt_mirror_owner("csqtt"), tag)
+        elif rest == "fork:rovs" or rest.startswith("fork:rovs@"):
+            add(_csqtt_mirror_owner("rovs"), tag)
         elif rest.startswith("fork:"):
-            add(turn_fork_owner(rest[5:]), tag)
+            _hf = rest[5:].partition("@")[0]
+            if (TURN_SERVERS.get(_hf) or {}).get("kind") == "csqtt" and _hf in _CSQTT_MIRROR_OWNER:
+                add(_csqtt_mirror_owner(_hf), tag)   # a csqtt-kind fork's own hold (see _csqtt_hold_svc)
+            else:
+                add(turn_fork_owner(rest[5:]), tag)
     try:
         names = [n for n in os.listdir(sd) if n.startswith("stats-") and n.endswith(".json")]
     except OSError:
@@ -1751,7 +1835,9 @@ def _turn_bins_needed():
         for w in rows(snap, "wdtt"):
             add(wdtt_owner.get(text(w.get("fork"))), w.get("version"))
         for c in rows(snap, "csqtt"):
-            add(CSQTT_MIRROR_OWNER, c.get("version"))
+            # …under the owner of the fork the server REPORTS (a RoVS binary is not csqtt's, and pruning it as such
+            # would delete a release nothing else serves). An older snapshot carries no `fork` = csqtt, as before.
+            add(_csqtt_mirror_owner(text(c.get("fork")) or "csqtt"), c.get("version"))
         for m in rows(snap, "mrtt"):
             add(MRTT_OWNER, m.get("version"))
         for t in rows(snap, "turn_proxies"):
@@ -1776,9 +1862,13 @@ def _turn_bins_prune(owner, need=None):
     if owner in _WDTT_OWNER_FORK:
         advertised = {_turn_safe(v) for v, _ in _wdtt_versions(_WDTT_OWNER_FORK[owner])}
         keep.add("wdtt")
-    elif owner == CSQTT_MIRROR_OWNER:
-        advertised = {_turn_safe(v) for _b in CSQTT_LINES.values() for v, _ in _b}   # every line's: CSQTT_BUILDS is 2.1's alone
-        keep.add("csqtt")
+    elif _csqtt_fork_of_owner(owner):
+        # a csqtt-kind fork we build/advertise: its own lines' builds are the ones a picker can offer. csqtt's set is
+        # every line of CSQTT_LINES (CSQTT_BUILDS is 2.1's alone); RoVS's is its one line's. The pseudo-tag a node with
+        # no version asks under is that fork's id ("csqtt" / "rovs").
+        _pf = _csqtt_fork_of_owner(owner)
+        advertised = {_turn_safe(v) for _b in (_csqtt_lines_for(_pf) or {}).values() for v, _ in _b}
+        keep.add(_pf)
     else:
         advertised = None                     # an upstream fork: what it publishes is not ours to judge
     cut = [k for k in keep if len(k) == _TURN_VER_CUT]   # a version swg-noded cut short: every tag it begins is needed
@@ -1848,7 +1938,8 @@ def _turn_bins_prune_all():
     need = _turn_bins_needed()
     if need is None:
         return
-    owners = set(_WDTT_OWNER_FORK) | {CSQTT_MIRROR_OWNER} | {s.get("owner") for s in TURN_SERVERS.values() if s.get("owner")}
+    owners = (set(_WDTT_OWNER_FORK) | set(_CSQTT_MIRROR_OWNER.values())
+              | {s.get("owner") for s in TURN_SERVERS.values() if s.get("owner")})
     with _TURN_SUMS_LOCK:
         owners |= {k.split("|")[0] for k in _TURN_SUMS}
     by_dir = {_turn_safe(o): o for o in owners if o and "/" in o}
@@ -2112,8 +2203,8 @@ def _turn_deployed(deps):
                 # (turn_updates_view hands the SPA the fork and the line apart).
                 _cf = (c.get("fork") or "").strip() or "csqtt"
                 _cl = str(c.get("line") or "").strip()
-                if _cl and _cl != CSQTT_DEFAULT_LINE:
-                    _cf += "@" + _cl
+                if _cl and _cl != _csqtt_default_line(_cf):   # a fork's OWN default line keeps the bare id (2.1 csqtt,
+                    _cf += "@" + _cl                            # 2.5 RoVS — so a RoVS server is "rovs", never "rovs@2.5")
                 out.append((_cf, "csqtt", nid, c["iface"], str(c.get("version") or "").strip()))
         for w in (snap.get("wdtt") or []):
             if isinstance(w, dict) and w.get("iface") and w.get("fork"):
@@ -2137,8 +2228,11 @@ def _turn_latest_for(fork):
     disagree about whether something is behind."""
     if fork in WDTT_BUILDS:
         return _wdtt_current_version(fork)
-    if fork == "csqtt" or fork.startswith("csqtt@"):
-        return _csqtt_current_version(fork.partition("@")[2] or CSQTT_DEFAULT_LINE)
+    # A csqtt-kind fork, bare ("csqtt", "rovs") or with a line ("<fork>@<line>"): its own published build. Resolved
+    # through the fork so a RoVS server is measured against RoVS's release, never against amurcanov's 2.1 build.
+    _cf, _, _cl = fork.partition("@")
+    if _cf in _CSQTT_MIRROR_OWNER and (TURN_SERVERS.get(_cf) or {}).get("kind") == "csqtt":
+        return _csqtt_current_version(_cl or _csqtt_default_line(_cf), _cf)
     if _wdtt_unbuilt(fork):
         return ""
     owner = turn_fork_owner(fork)
@@ -9906,41 +10000,49 @@ def _csqtt_reply(roster, nodes, node_id, fallback_vk="", snap=None):
                     rec["ar"] = tab.setdefault(id(b), (len(tab), b))[0]
             if tab:
                 merged["ar_bodies"] = [b for _i, b in tab.values()]
-        _line = str(merged.pop("line", "") or CSQTT_DEFAULT_LINE)
-        _cver = _turn_hold_get(node_id, _csqtt_hold_svc(_line)) or _csqtt_current_version(_line)   # normalised key — _turn_holds_migrate rewrites a bare "<nid>|csqtt" to "fork:csqtt" at startup, so the bare form never survives a restart
-        if _line not in CSQTT_LINES:
-            # A line this panel does not offer (the stand-in unset, a panel rolled back past a release): say NOTHING
-            # about it — no line, no build — and the node keeps what runs. Mapping it to 2.1 would restart every such
-            # server onto 2.1 because of a panel setting, the same "absent is not 2.1" rule the node keeps (G7).
+        # ⚠️ EVERY build/hold below is resolved for THIS instance's FORK (`fork`), not for csqtt: a RoVS server runs
+        # RoVS's release, and resolving its `ver` through csqtt's list would ask the node for a binary of the wrong
+        # fork — the one thing a shared kind must never do. The fork also picks the DEFAULT line (2.1 for csqtt, 2.5
+        # for RoVS, which has no other), and `_csqtt_lines_for` is what says whether a line is on offer at all.
+        _fork = _csqtt_fork_of(merged)
+        _flines = _csqtt_lines_for(_fork) or {}
+        _fdef = _csqtt_default_line(_fork)
+        _line = str(merged.pop("line", "") or _fdef)
+        _cver = _turn_hold_get(node_id, _csqtt_hold_svc(_line, _fork)) or _csqtt_current_version(_line, _fork)   # normalised key — _turn_holds_migrate rewrites a bare "<nid>|csqtt" to "fork:csqtt" at startup, so the bare form never survives a restart
+        if not _flines.get(_line):
+            # A line this panel does not offer (the stand-in unset, a panel rolled back past a release, or a fork that
+            # has no such line — RoVS's 2.1): say NOTHING about it — no line, no build — and the node keeps what runs.
+            # Mapping it to the fork's default would restart every such server onto it because of a panel setting, the
+            # same "absent is not 2.1" rule the node keeps (G7).
             _cver = ""
         elif _lines_ok:
             merged["line"] = _line
             _row = _csqtt_row(snap, iface)
-            _run = str(_row.get("line") or CSQTT_DEFAULT_LINE) if _row else ""
+            _run = str(_row.get("line") or _fdef) if _row else ""
             _runs[iface] = _run
             _tun = merged.get("tun_addr")
             # 2.5.3 refuses .2–.250; the record keeps what was typed. A server that RUNS 2.5 while its switch to 2.1 waits
             # is sent .1 too, or it restarts on .5 under 2.5.3 (verify F8).
-            if _tun and (_line != CSQTT_DEFAULT_LINE or _run not in ("", CSQTT_DEFAULT_LINE)):
+            if _tun and (_line != _fdef or _run not in ("", _fdef)):
                 merged["tun_addr"] = _csqtt_tun_for_line(_tun)
-                if (merged["tun_addr"] != _tun and _row and _run in CSQTT_LINES
+                if (merged["tun_addr"] != _tun and _row and _run in _flines
                         and str(_row.get("tun_addr") or "") != merged["tun_addr"]):
                     # The node restarts a server on its new build or line BEFORE it writes a new address (swg-noded
                     # _csqtt_update_binary / _csqtt_switch_line start on the csqtt.env on disk), and 2.5.3 refuses the
                     # old one — the server stays down (verify F7). So the move lands first, on what runs: this sync
                     # keeps the server on its line, and its 2.5 line on its build (no `ver`, below); the next names them.
                     merged["line"] = _line = _run
-                    _cver = _turn_hold_get(node_id, _csqtt_hold_svc(_run)) or _csqtt_current_version(_run)
-                    if _run != CSQTT_DEFAULT_LINE:
+                    _cver = _turn_hold_get(node_id, _csqtt_hold_svc(_run, _fork)) or _csqtt_current_version(_run, _fork)
+                    if _run != _fdef:
                         _stay.add(_run)
             # While a switch is pending or failed (memoed), the server still RUNS another line: name that line's build
             # too, or it gets no updates or rollbacks until the operator resolves the switch.
-            if _run and _run != _line and _run in CSQTT_LINES:
-                _rv = _turn_hold_get(node_id, _csqtt_hold_svc(_run)) or _csqtt_current_version(_run)
+            if _run and _run != _line and _run in _flines:
+                _rv = _turn_hold_get(node_id, _csqtt_hold_svc(_run, _fork)) or _csqtt_current_version(_run, _fork)
                 if _rv:
                     merged["cur_ver"] = _rv
-        elif _line != CSQTT_DEFAULT_LINE:
-            _cver = ""                                               # G1: never a non-2.1 build to a node that cannot keep it to one server
+        elif _line != _fdef:
+            _cver = ""                                               # G1: never a non-default build to a node that cannot keep it to one server
         if _cver:
             merged["ver"] = _cver
         out[iface] = merged
@@ -13789,9 +13891,12 @@ def _wdtt_listen_ip(inst):
 
 
 def _csqtt_default_fork():
-    """The csqtt fork to assume when a caller names none — the catalog's first csqtt entry. One implementation
-    exists today (amurcanov's), but the catalog is fork-shaped and others are being built, so nothing hardcodes
-    the id."""
+    """The csqtt fork to assume when a caller names none — "csqtt" itself (amurcanov's), which is the fork every record
+    written before forks belongs to and the one the create sheets default to. A second fork of the kind (RoVS) is
+    NEVER assumed: it is a 2.5-only rebrand, so defaulting to it would move a caller that named nothing onto another
+    product. Falls back to the catalog's first csqtt entry if the id is ever renamed."""
+    if (TURN_SERVERS.get("csqtt") or {}).get("kind") == "csqtt":
+        return "csqtt"
     for fid, meta in TURN_SERVERS.items():
         if (meta or {}).get("kind") == "csqtt":
             return fid
@@ -16109,6 +16214,21 @@ TURN_SERVERS = {
                      # even a primary/secondary pair plus a no-DNS toggle, not the comma-separated list that schema
                      # describes. Offering the fields was a promise the link cannot keep.
                      "settings": [], "client_settings": []},
+    # ── RoVS (Endlad2/RoVS) — the SECOND fork of the csqtt family, kind "csqtt" ─────────────────────────────────
+    # A REBRAND of csqtt 2.5.3, so the WIRE is csqtt's (CSQTT-WIRE-3) and the server takes the same flags
+    # (--iface --tun-addr --no-web --desired --no-nat --max-passwords --listen --config-dir --password). That is why
+    # this is `kind: "csqtt"` and not a family of its own: a peer of a RoVS server is an ORDINARY csqtt peer (type
+    # "csqtt", credential csqtt_password), the sync reply is _csqtt_reply's, and the line/hold machinery is shared —
+    # nothing in the roster, the reply or the SPA's peer code branches on this id. What differs is the PRODUCT (its
+    # name is RoVS, its author Endlad2 — `label` is the author, `product` the software, as for every fork), the
+    # RELEASE (it publishes its own server-linux-<arch>; we do not build it, so `owner` is where its bytes live), and
+    # the LINES: it has ONE, 2.5, because its server IS 2.5.3 — there is no RoVS 2.1, and no RoVS 2.1 client. See
+    # ROVS_OWNER / ROVS_BUILDS above for the pinned release tag.
+    "rovs":         {"label": "Endlad2",        "product": "RoVS",  "owner": "Endlad2/RoVS",                    "kind": "csqtt", "client_dns": "77.88.8.8,77.88.8.1", "wrap": "", "keyflag": "--password", "protocols": ["raw"], "color": {"dark": "#F97316", "light": "#C2410C"}, "clients": ["lalune", "csqttapp", "focsq", "csqsocks"], "reload": "sighup",
+                     # NO client settings, for csqtt's own reason: the link format carries no client knobs. The client list
+                     # is the 2.5-line apps (RoVS is a 2.5 server, so the 2.1-only ones are not offered to it); which of
+                     # them the SPA may offer is _turn_compat's answer — this list only says whose they are.
+                     "settings": [], "client_settings": []},
 }
 # client_settings = the app-DEDICATED knobs (per SETTINGS SPLIT): admin-chosen VALUES fed into the client
 # config/QR/link, stored per-fork in panel_settings.turn_client_settings. Server + coupled settings live in
@@ -16116,8 +16236,9 @@ TURN_SERVERS = {
 # Display order: cacggghp + WINGS-N pinned first; the rest by combined (server + client-app) GitHub stars,
 # descending — snapshot fetched 2026-07-16 (static, intentionally not live): MYSOREZ 17+443, samosvalishe
 # 141+314, anton48 29+165, Moroka8 75+0.
-TURN_SERVER_ORDER = ["WINGS-N", "amurcanov", "csqtt", "anton48", "ildarmaga", "wdttplus", "Moroka8", "MYSOREZ",
-                     "samosvalishe", "cacggghp", "xxcipherx", "qwdtt"]   # operator order (csqtt sits under amurcanov — same author).
+TURN_SERVER_ORDER = ["WINGS-N", "amurcanov", "csqtt", "rovs", "anton48", "ildarmaga", "wdttplus", "Moroka8", "MYSOREZ",
+                     "samosvalishe", "cacggghp", "xxcipherx", "qwdtt"]   # operator order (csqtt sits under amurcanov — same author,
+                     # and RoVS — the other fork of that family — right after it).
 # The tail is pinned by hand: xxcipherx, then qwdtt LAST. The hidden fork (cacggghp) sits before them so the
 # pinned pair stays at the bottom of every operator list even if it is ever un-hidden.
 # Forks kept in the catalog (so a deployed instance still resolves its label/colour) but HIDDEN: no install/enable
@@ -17386,11 +17507,20 @@ def turn_catalog_view(pins=False):
                          "cli_authors": ([] if TURN_SERVERS[sid].get("kind") == "wdtt" else _turn_cli_authors(sid)),
                          # WDTT forks are OUR versioned builds — ship the published versions (newest first) so the SPA shows current + rollback targets
                          "wdtt_versions": [v for v, _ in _wdtt_versions(sid)],
+                         # csqtt-KIND forks carry their OWN lines (csqtt: 2.1 + 2.5, RoVS: 2.5 only) — the SPA's Version
+                         # field and its create sheet read this per fork, so choosing RoVS cannot offer 2.1. `csqtt_versions`
+                         # is the default line's published builds, newest first (empty = nothing installable yet, e.g. RoVS
+                         # before its first release), the twin of wdtt_versions above.
+                         **({"csqtt_lines": list(_csqtt_lines_for(sid)),
+                             "csqtt_default_line": _csqtt_default_line(sid),
+                             "csqtt_versions": [v for v, _ in ((_csqtt_lines_for(sid) or {}).get(_csqtt_default_line(sid)) or [])]}
+                            if TURN_SERVERS[sid].get("kind") == "csqtt" else {}),
                          # DEVICE ACCESS §11.2 F4 — does the build a CREATE installs prove which user a device belongs to? The create
                          # sheet warns before the instance exists; the edit sheet then reads the node's reported build instead.
                          **({"reach_vouched": keyless_share_capable(sid, "wg", _wdtt_current_version(sid))
                                               if TURN_SERVERS[sid].get("kind") == "wdtt"
-                                              else keyless_share_capable(sid, "raw", _csqtt_current_version())}
+                                              else keyless_share_capable(sid, "raw", _csqtt_current_version(
+                                                  _csqtt_default_line(sid), sid))}   # this fork's own build, not csqtt's
                             if TURN_SERVERS[sid].get("kind") in ("wdtt", "csqtt") else {}),
                          "hidden": sid in TURN_HIDDEN_FORKS,   # in the catalog (deployed instances still resolve label/colour) but skipped by every operator-facing fork list
                          **TURN_SERVERS[sid]} for sid, cm in ((s, _turn_compat(s)) for s in TURN_SERVER_ORDER)],
@@ -19109,7 +19239,7 @@ PANEL_SETTINGS_DEFAULTS = {
     "turn_enabled": True,
     # which turn-proxy forks are offered in the "install a fork" dropdown (by fork id; the fork set itself lives
     # in the SPA's TURN_FORKS). Disabling one only HIDES it from the picker — it never touches deployed proxies.
-    "enabled_turn_forks": ["WINGS-N", "MYSOREZ", "samosvalishe", "anton48", "Moroka8", "amurcanov", "ildarmaga", "wdttplus", "xxcipherx", "csqtt", "qwdtt"],   # + csqtt (raw-TUN self-contained kind) + qwdtt (the live WDTT fork); MYSOREZ/Moroka8/xxcipherx are hidden since 2026-10-14 — no picker offers them, whatever this says
+    "enabled_turn_forks": ["WINGS-N", "MYSOREZ", "samosvalishe", "anton48", "Moroka8", "amurcanov", "ildarmaga", "wdttplus", "xxcipherx", "csqtt", "rovs", "qwdtt"],   # + csqtt (raw-TUN self-contained kind) + rovs (its second fork) + qwdtt (the live WDTT fork); MYSOREZ/Moroka8/xxcipherx are hidden since 2026-10-14 — no picker offers them, whatever this says
     # RAW-IP mode on a NEW qWDTT server. On by default: it is ~6x the WireGuard path through the same relay, and
     # the server keeps its normal WireGuard listener either way, so a peer that shouldn't use raw simply doesn't.
     # Per-instance the operator can still switch it off; this only decides what a freshly created one starts with.
@@ -26316,7 +26446,9 @@ def api(method, path, qs, body, deps):
             "turn_catalog": turn_catalog_view(),         # single-source turn fork/client catalog (SPA reads this instead of a hardcoded TURN_FORKS)
             "turn_holds": _turn_holds_view(),            # {node: {fork: held_version}} → fork-row "held" flag (per node+fork rollback holds)
             # csqtt LINES this panel offers, display order (docs/CSQTT-LINES-PLAN.md). One entry = no Version control
-            # anywhere in the SPA; a non-2.1 line's holds sit under "csqtt@<line>" in turn_holds above.
+            # anywhere in the SPA; a non-default line's holds sit under "csqtt@<line>" in turn_holds above. This is
+            # csqtt's own list — each fork's is in the catalog entry (`csqtt_lines`), which is what a per-fork control
+            # reads: RoVS has one line (2.5), so it has no version switch at all.
             "csqtt_lines": list(CSQTT_LINES),
             "turn_updates": turn_updates_view(deps),      # deployed turn-family servers behind their newest build, one row per (fork, node) — the header badge reads this as a READY FACT, the way panel_outdated is, instead of the SPA fanning out a network check per fork on every click
             "catalog_gen": catalog_gen(),                 # moves whenever the held catalog index changes → the SPA refetches it exactly then
@@ -31299,12 +31431,13 @@ def api(method, path, qs, body, deps):
                 continue
             if fid in WDTT_BUILDS:                       # WDTT: our published build version, NOT the upstream Android tag
                 latest[fid] = _wdtt_current_version(fid)
-            elif fid == "csqtt":                         # csqtt is OURS to build too — same rule as WDTT above.
-                # Without this it fell to the owner branch below and resolved amurcanov/csqtt's UPSTREAM release
-                # tag ("v2.1.5"), which never equals our build string ("2.1.5") — so the row offered an update
-                # that was really a formatting difference, and the click did nothing (updateFork walks
-                # snap.turn_proxies, and a csqtt server is not in there).
-                latest[fid] = _csqtt_current_version()
+            elif fid in _CSQTT_MIRROR_OWNER and (TURN_SERVERS.get(fid) or {}).get("kind") == "csqtt":
+                # csqtt (and every other fork of that kind) is OURS to build/advertise — same rule as WDTT above.
+                # Without this it fell to the owner branch below and resolved the repo's UPSTREAM release tag
+                # ("v2.1.5"), which never equals our build string ("2.1.5") — so the row offered an update that was
+                # really a formatting difference, and the click did nothing (updateFork walks snap.turn_proxies, and
+                # a csqtt server is not in there). Resolved PER FORK: RoVS is measured against RoVS's release.
+                latest[fid] = _csqtt_current_version(_csqtt_default_line(fid), fid)
             elif _wdtt_unbuilt(fid):                    # a WDTT fork we no longer build: nothing installable
                 latest[fid] = ""
             elif "/" in owner:
@@ -31885,21 +32018,30 @@ def api(method, path, qs, body, deps):
         if inst.get("fork") and (TURN_SERVERS.get(inst["fork"]) or {}).get("kind") != "csqtt":
             return 400, {"ok": False, "error": "unknown csqtt fork", "code": "bad_request"}
         # The csqtt LINE this server runs (docs/CSQTT-LINES-PLAN.md) — a switch, both ways, keeping its users. Only a
-        # line this panel lists, and a non-2.1 line only on a node that says it can run it: an older noded would
-        # put that line's build under every csqtt server on the box (see _csqtt_reply, G1).
-        _line_from = str(inst.get("line") or CSQTT_DEFAULT_LINE)
+        # line THIS FORK offers, and a line that is not the fork's default only on a node that says it can run it: an
+        # older noded would put that line's build under every csqtt server on the box (see _csqtt_reply, G1).
+        # ⚠️ Per fork, not per kind. csqtt has 2.1 (its default, the absent value) and 2.5; RoVS has ONE line, 2.5,
+        # because its server IS csqtt 2.5.3 — so its record always NAMES the line (2.5 is not "absent" for it) and
+        # 2.1 is refused outright rather than silently mapped, since a 2.1 server is a protocol no RoVS client speaks.
+        _fk = _csqtt_fork_of(inst)
+        _flines = _csqtt_lines_for(_fk) or {}
+        _fdef = _csqtt_default_line(_fk)
+        _line_from = str(inst.get("line") or _fdef)
         if "line" in body:
-            _ln = str(body.get("line") or "").strip() or CSQTT_DEFAULT_LINE
-            if _ln not in CSQTT_LINES:
-                return 400, {"ok": False, **perr("csqtt {v1} isn't a version this panel offers", v1=_ln[:16]), "code": "bad_request"}
-            if _ln != _line_from and _ln != CSQTT_DEFAULT_LINE:
+            _ln = str(body.get("line") or "").strip() or _fdef
+            if not _flines.get(_ln):
+                return 400, {"ok": False, **perr("{v2} {v1} isn't a version this panel offers", v1=_ln[:16],
+                                                 v2=(TURN_SERVERS.get(_fk) or {}).get("product") or "csqtt"), "code": "bad_request"}
+            if _ln != _line_from and _ln != _fdef:
                 _lsnap = (deps.get("node_snaps") or {}).get(nid) or {}
                 if _ln not in (_lsnap.get("csqtt_lines") or []):
                     return 400, {"ok": False, **perr("this node can't run csqtt {v1} yet — update the node first (its page offers \"update node to …\")", v1=_ln), "code": "node_too_old"}
-            if _ln == CSQTT_DEFAULT_LINE:
-                inst.pop("line", None)                   # 2.1 is the absent value — a 2.1-only record stays byte-identical
+            if _ln == CSQTT_DEFAULT_LINE and _fk == "csqtt":
+                inst.pop("line", None)                   # csqtt's 2.1 is the absent value — a 2.1-only record stays byte-identical
             else:
-                inst["line"] = _ln
+                inst["line"] = _ln                       # …and every other (fork, line) is named: RoVS is always "2.5"
+        if _fk != "csqtt" and not str(inst.get("line") or "").strip():
+            inst["line"] = _fdef    # a fork whose default is NOT the panel's absent value always names its line (RoVS: 2.5)
         if inst.get("tun_addr") and not (_WDTT_CIDR_RE.match(inst["tun_addr"]) and inst["tun_addr"].endswith("/24")):
             return 400, {"ok": False, "error": "tun_addr must be an IPv4 /24 CIDR, e.g. 10.66.67.1/24", "code": "bad_request"}
         if "max_passwords" in body:
@@ -31933,8 +32075,8 @@ def api(method, path, qs, body, deps):
         # one bit keyed to node_cfg["interfaces"] — a self-contained kind (WDTT and csqtt alike) doesn't get it.
         if "block" in body:
             inst["block"] = _validate_block(body.get("block"), deps.get("panel_settings"))
-        if str(inst.get("line") or CSQTT_DEFAULT_LINE) == CSQTT_DEFAULT_LINE:
-            inst.pop("app_routing", None)            # 2.1 has no App routing: a switch back drops the rule, never hides it
+        if str(inst.get("line") or _fdef) == _fdef:
+            inst.pop("app_routing", None)            # the fork's DEFAULT line has no App routing: a switch back drops the rule, never hides it
             inst.pop("app_routing_except", None)     # …nor its exceptions
         else:
             if "app_routing" in body:                # 2.5's App routing: one rule for every user of the server
@@ -31985,7 +32127,7 @@ def api(method, path, qs, body, deps):
         nodes[nid].setdefault("csqtt", {})[iface] = inst
         nodes_save(deps["nodes_path"], nodes)
         ev_append(roster_path, "node", nid, "Set csqtt instance", iface)
-        _line_to = str(inst.get("line") or CSQTT_DEFAULT_LINE)
+        _line_to = str(inst.get("line") or _fdef)
         if _cur and _line_to != _line_from:
             ev_append(roster_path, "node", nid, "Switching a csqtt server's version", iface, _line_from + " → " + _line_to)
         return 200, {"ok": True, "data": {"node": nid, "iface": iface, **({"dropped": _rdrop} if _rdrop["total"] else {})}}
@@ -32352,20 +32494,27 @@ def api(method, path, qs, body, deps):
         # The LINE it runs, so ours starts on the same one: 2.1 and 2.5 do not speak to each other, and a 2.5 server
         # (in place of 2.1.9 or deployed next to it) taken over as 2.1 would cut off every client it serves. An absent
         # field is a node older than this report — today's adopt, 2.1; "" is a binary the node could not read.
-        if "line" in _cd:
-            _ln = str(_cd.get("line") or "").strip()
-            if not _ln:
-                return 400, {"ok": False, **perr("the node couldn't tell which csqtt version runs on {v1}, and taking it over on a guess could cut off its clients — refresh and try again; if it stays unknown, stop that server and create one from the panel", v1=iface), "code": "bad_request"}
-            if _ln not in CSQTT_LINES:
-                return 400, {"ok": False, **perr("this server runs csqtt {v1}, a version this panel doesn't run — taking it over would cut off its clients", v1=(_cd.get("version") or _ln)[:16]), "code": "bad_request"}
-            if _ln != CSQTT_DEFAULT_LINE:
-                if _ln not in (_snap.get("csqtt_lines") or []):
-                    return 400, {"ok": False, **perr("this node can't run csqtt {v1} yet — update the node first (its page offers \"update node to …\")", v1=_ln), "code": "node_too_old"}
-                inst["line"] = _ln
+        # The FORK is resolved first now, because which lines exist is the fork's answer: a taken-over 2.1 server
+        # cannot become a RoVS one (RoVS is a 2.5.3 rebrand and has no 2.1), and silently recording it as rovs would
+        # make the node fetch a build whose protocol its clients do not speak.
         fork = (body.get("fork") or "").strip() or _csqtt_default_fork()
         if (TURN_SERVERS.get(fork) or {}).get("kind") != "csqtt":
             return 400, {"ok": False, **perr("unknown csqtt fork: {v1}", v1=fork), "code": "bad_request"}
         inst["fork"] = fork
+        _fflines = _csqtt_lines_for(fork) or {}
+        _ffdef = _csqtt_default_line(fork)
+        if "line" in _cd:
+            _ln = str(_cd.get("line") or "").strip()
+            if not _ln:
+                return 400, {"ok": False, **perr("the node couldn't tell which csqtt version runs on {v1}, and taking it over on a guess could cut off its clients — refresh and try again; if it stays unknown, stop that server and create one from the panel", v1=iface), "code": "bad_request"}
+            if not _fflines.get(_ln):
+                return 400, {"ok": False, **perr("this server runs csqtt {v1}, a version this panel doesn't run — taking it over would cut off its clients", v1=(_cd.get("version") or _ln)[:16]), "code": "bad_request"}
+            if _ln != _ffdef:
+                if _ln not in (_snap.get("csqtt_lines") or []):
+                    return 400, {"ok": False, **perr("this node can't run csqtt {v1} yet — update the node first (its page offers \"update node to …\")", v1=_ln), "code": "node_too_old"}
+                inst["line"] = _ln
+            elif fork != "csqtt":
+                inst["line"] = _ln                       # a fork whose default is not the absent value names it (RoVS: 2.5)
         for k in ("listen", "tun_addr", "title"):
             v = (body.get(k) or "").strip() or (_cd.get(k) or "").strip()
             if v:
@@ -32664,17 +32813,21 @@ def api(method, path, qs, body, deps):
 
     if method == "GET" and path == "/api/csqtt/versions":
         # csqtt rollback picker, the WDTT one's twin: OUR published builds (newest first) + this node's hold.
-        # csqtt has ONE binary and no fork variance, so the hold is per NODE, not per (node, fork).
-        # Per LINE (docs/CSQTT-LINES-PLAN.md): one binary per (node, line), so the line follows from `iface` when given
-        # (or `line`), else 2.1 — what every caller meant before lines.
+        # Per (FORK, LINE) (docs/CSQTT-LINES-PLAN.md): one binary per (node, fork, line), so the line follows from
+        # `iface` when given (or `line`), else the fork's default — what every caller meant before lines.
+        # ⚠️ The FORK comes from the instance too, and `fork`/`line`/`versions` in the answer are THAT fork's: a RoVS
+        # server's rollback menu is RoVS's release list, never amurcanov's, and its hold key is fork:rovs.
         nid = (qs.get("node") or [""])[0]
         _qi = (qs.get("iface") or [""])[0]
         _vi = ((nodes.get(nid) or {}).get("csqtt") or {}).get(_qi) if nid else None
+        _qf = _csqtt_fork_of(_vi) if _vi else ((qs.get("fork") or [""])[0] or "csqtt")
+        _qflines = _csqtt_lines_for(_qf) or {}
+        _qfdef = _csqtt_default_line(_qf)
         _vl = (_csqtt_run_line(((deps.get("node_snaps") or {}).get(nid)), _qi, _vi) if _vi
-               else ((qs.get("line") or [""])[0] if (qs.get("line") or [""])[0] in CSQTT_LINES else CSQTT_DEFAULT_LINE))
-        held = _turn_hold_get(nid, _csqtt_hold_svc(_vl)) if nid else ""
-        return 200, {"ok": True, "data": {"fork": "csqtt", "line": _vl, "current": _csqtt_current_version(_vl),
-                                          "versions": [v for v, _ in (CSQTT_LINES.get(_vl) or [])], "held": held}}
+               else ((qs.get("line") or [""])[0] if _qflines.get((qs.get("line") or [""])[0]) else _qfdef))
+        held = _turn_hold_get(nid, _csqtt_hold_svc(_vl, _qf)) if nid else ""
+        return 200, {"ok": True, "data": {"fork": _qf, "line": _vl, "current": _csqtt_current_version(_vl, _qf),
+                                          "versions": [v for v, _ in (_qflines.get(_vl) or [])], "held": held}}
 
     if method == "POST" and path == "/api/csqtt/version":
         # Roll a node's csqtt to a specific published build (holds it — the auto-updater won't move it), or release
@@ -32686,22 +32839,30 @@ def api(method, path, qs, body, deps):
             return 404, {"ok": False, "error": "unknown node", "code": "not_found"}
         if iface and not ((nodes[nid].get("csqtt")) or {}).get(iface):
             return 404, {"ok": False, "error": "unknown csqtt instance", "code": "not_found"}
-        # The hold is per (node, LINE) — the line of `iface`, the server the caller acts from (2.1 without one).
-        _vl = (_csqtt_run_line(((deps.get("node_snaps") or {}).get(nid)), iface, ((nodes[nid].get("csqtt")) or {}).get(iface))
-               if iface else CSQTT_DEFAULT_LINE)
-        if _vl not in CSQTT_LINES:
-            # a server on a line this panel does not offer: no build of it is listed here, so say WHY instead of "isn't a
-            # published build" (and a release without a ver would only clear a hold no reply reads)
-            return 400, {"ok": False, **perr("csqtt {v1} isn't a version this panel offers", v1=_vl[:16]), "code": "bad_request"}
+        # The hold is per (node, FORK, LINE) — the fork and line of `iface`, the server the caller acts from (csqtt's
+        # default line without one). A RoVS server is held under fork:rovs, so pinning one never touches a csqtt
+        # binary on the same node, which is the whole reason the key carries the fork.
+        _vi2 = ((nodes[nid].get("csqtt")) or {}).get(iface) if iface else None
+        _vf = _csqtt_fork_of(_vi2) if iface else "csqtt"
+        _vflines = _csqtt_lines_for(_vf) or {}
+        _vfdef = _csqtt_default_line(_vf)
+        _vl = (_csqtt_run_line(((deps.get("node_snaps") or {}).get(nid)), iface, _vi2)
+               if iface else _vfdef)
+        if not _vflines.get(_vl):
+            # a server on a line this panel (or this fork) does not offer: no build of it is listed here, so say WHY
+            # instead of "isn't a published build" (and a release without a ver would only clear a hold no reply reads)
+            return 400, {"ok": False, **perr("{v2} {v1} isn't a version this panel offers", v1=_vl[:16],
+                                             v2=(TURN_SERVERS.get(_vf) or {}).get("product") or "csqtt"), "code": "bad_request"}
         if ver:
-            if ver not in [v for v, _ in (CSQTT_LINES.get(_vl) or [])]:
+            if ver not in [v for v, _ in (_vflines.get(_vl) or [])]:
                 return 400, {"ok": False, "error": "that version isn't a published csqtt build", "code": "bad_request"}
-            _turn_hold_set(nid, _csqtt_hold_svc(_vl), ver)
-            verb = "Rolling back csqtt" if ver != _csqtt_current_version(_vl) else "Reinstalling csqtt"
+            _turn_hold_set(nid, _csqtt_hold_svc(_vl, _vf), ver)
+            verb = "Rolling back csqtt" if ver != _csqtt_current_version(_vl, _vf) else "Reinstalling csqtt"
         else:
-            _turn_hold_clear(nid, _csqtt_hold_svc(_vl)); verb = "Updating csqtt to latest"
+            _turn_hold_clear(nid, _csqtt_hold_svc(_vl, _vf)); verb = "Updating csqtt to latest"
         ev_append(roster_path, "node", nid, verb, iface)
-        return 200, {"ok": True, "data": {"node": nid, "iface": iface, "line": _vl, "ver": ver or _csqtt_current_version(_vl)}}
+        return 200, {"ok": True, "data": {"node": nid, "iface": iface, "fork": _vf, "line": _vl,
+                                          "ver": ver or _csqtt_current_version(_vl, _vf)}}
 
     if method == "POST" and path == "/api/wdtt-peer/create":
         # A keyless WDTT peer: the panel mints ONE per-peer WRAP password (its identity — WDTT mints the WG keypair
@@ -35470,9 +35631,11 @@ class Handler(BaseHTTPRequestHandler):
                     _inst["dns"] = _dv
                 if _rep.get("stopped"):
                     _inst["stopped"] = True
-                # csqtt's line: the record must say what runs, or the next reply (line absent = 2.1) would ask the
-                # node to switch a server nobody asked to switch. 2.1 is the absent value.
-                if _fam == "csqtt" and _CSQTT_LINE_RE.match(str(_rep.get("line") or "")) and _rep.get("line") != CSQTT_DEFAULT_LINE:
+                # csqtt's line: the record must say what runs, or the next reply (line absent = the fork's DEFAULT
+                # line) would ask the node to switch a server nobody asked to switch. 2.1 is csqtt's absent value —
+                # and RoVS's default is 2.5, so the comparison is made against the fork's own default, not 2.1's.
+                if (_fam == "csqtt" and _CSQTT_LINE_RE.match(str(_rep.get("line") or ""))
+                        and _rep.get("line") != _csqtt_default_line(_rep.get("fork"))):
                     _inst["line"] = _rep["line"]
                 # ⚠️⚠️ ITS USERS COME ACROSS IN THE SAME PASS, BEFORE THE RECORD EXISTS. This was learned by
                 # losing two of them. The entry above reasoned that recording was safe because the node's

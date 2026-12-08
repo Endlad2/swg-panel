@@ -130,7 +130,7 @@ N._csqtt_dir = lambda i: dirs[i]
 N._csqtt_running_line = lambda i: lines[i]
 N._csqtt_cut_line = lambda i: ""
 N._unit_active = lambda svc: "active"
-N._csqtt_installed_ver = lambda line: ""
+N._csqtt_installed_ver = lambda line, fork=None: ""   # (line, fork) since csqtt became a family (RoVS is its second fork)
 N._wdtt_iface_traffic = lambda i: (0, 0, 0, 0)
 N._turn_own_dns = lambda d: N.OWN_DNS_UNKNOWN
 N._csqtt_applied_dns = lambda i, inst: ""

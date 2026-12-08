@@ -18769,6 +18769,9 @@ def build_snapshot(node_cfg, online_max, last_samples, now=None):
     snap["wdtt"] = wdtt_snapshot()                    # WDTT instances: active + server pubkey + per-password device/traffic (read-back for the panel; no privkeys)
     snap["csqtt"] = csqtt_snapshot()                  # csqtt instances (raw-TUN): active + per-password device/traffic + byte-delta online (no privkeys)
     snap["csqtt_lines"] = list(CSQTT_KNOWN_LINES)    # the csqtt lines this noded can run — the panel sends no other line here (docs/CSQTT-LINES-PLAN.md G1)
+    # …and the same per FORK, so a fork with a narrower set (RoVS: 2.5 only) is never offered a line it cannot run. A
+    # panel older than this field falls back to the list above, which is csqtt's — the only fork it knew.
+    snap["csqtt_fork_lines"] = {f: list(ls) for f, ls in CSQTT_FORK_LINES.items()}
     snap["csqtt_ar_pw"] = 1                          # desired.json carries a password's own App routing (an exception) — the panel's card reads it
     snap["mrtt"] = mrtt_snapshot()                    # MRTT instances (raw-TUN, csqtt's sibling): active + served-password count + TUN bytes
     # ⚠️ An instance WE hold that the panel does not claim. Nothing will ever start it: the node only runs
@@ -22066,7 +22069,16 @@ CSQTT_ROOT = ("/var/lib/swg-noded/csqtt" if NODE_KIND == "docker"
               else "/opt/swg-csqtt")            # per-instance: <root>/<iface>/{server, csqtt.env, desired.json,
                                                 #   + the store: passwords.json (<=2.0.1) or csqtt.db (2.1.5+)
 CSQTT_BIN_DIR = CSQTT_ROOT + "/.bin"             # per-arch binary slot; our swg-panel-patched build
-CSQTT_OWNER = "amurcanov/csqtt"                  # panel-mirror owner key
+# csqtt ships as a FAMILY: "csqtt" is amurcanov's own server, "rovs" is RoVS (Endlad2/RoVS) — a REBRAND of csqtt
+# 2.5.3, wire-compatible (CSQTT-WIRE-3) and driven with the same flags, so one reconcile/install/reply path serves
+# both. They are NOT interchangeable as BINARIES, though: each publishes its own release under its own owner, and
+# each gets its own slot on this node (see _csqtt_bin_shared) — otherwise installing one would overwrite the other's
+# binary under a running server. CSQTT_FORK_OWNER is the fork -> panel-mirror owner map; an instance whose fork is
+# absent is csqtt (every record written before forks), and one whose fork is NOT here is refused loudly by
+# _csqtt_fork_unknown rather than silently run as csqtt (the mistake an unknown WDTT fork used to cause).
+CSQTT_OWNER = "amurcanov/csqtt"                  # csqtt's own panel-mirror owner key (kept: read by older callers)
+CSQTT_FORK_OWNER = {"csqtt": "amurcanov/csqtt", "rovs": "Endlad2/RoVS"}
+CSQTT_DEFAULT_FORK = "csqtt"
 CSQTT_WEBUSER = "swgpanel"                       # csqtt's own admin panel login (node-owned; a strong random pw is minted)
 # Instance NAME rule, mirroring _WDTT_NAME_RE: permissive on purpose. Names we CREATE are gated to
 # csqtt0..csqtt9999 by the panel; a server we ADOPT arrives with whatever name its operator chose, and a
@@ -24019,51 +24031,103 @@ def _csqtt_dir(iface): return CSQTT_ROOT + "/" + iface
 # `<cfgdir>/server` symlink says which slot it runs — the unit and the docker argv exec the symlink, so a switch
 # is a repoint + one restart. The line is a path component: only a member of CSQTT_KNOWN_LINES ever becomes one.
 CSQTT_DEFAULT_LINE = "2.1"
-CSQTT_KNOWN_LINES = ("2.1", "2.5")               # what this noded can run — advertised as snap["csqtt_lines"]
-def _csqtt_line_ok(line):   # membership in the fixed tuple IS the path-safety gate: nothing else reaches a path
-    return line in CSQTT_KNOWN_LINES
-def _csqtt_bin_shared(line=CSQTT_DEFAULT_LINE):
+# What this noded can run, PER FORK — advertised as snap["csqtt_lines"]. csqtt has two lines; RoVS has ONE (2.5),
+# because its server IS csqtt 2.5.3: a 2.1 RoVS server does not exist and no RoVS client speaks 2.1, so offering the
+# line would only produce a switch that cannot work. A fork absent here runs the default tuple.
+CSQTT_KNOWN_LINES = ("2.1", "2.5")
+CSQTT_FORK_LINES = {"csqtt": CSQTT_KNOWN_LINES, "rovs": ("2.5",)}
+def _csqtt_known_lines(fork):
+    """The lines a FORK can run on this node. RoVS's single "2.5" is also its DEFAULT line (see _csqtt_default_line)."""
+    return CSQTT_FORK_LINES.get((fork or "").strip() or CSQTT_DEFAULT_FORK, CSQTT_KNOWN_LINES)
+def _csqtt_default_line(fork):
+    """The line a server of this fork runs when its record names none. csqtt's is 2.1 — the absent value every
+    pre-lines instance is; RoVS's is 2.5, its only line, which its records therefore always name."""
+    return "2.5" if (fork or "").strip() == "rovs" else CSQTT_DEFAULT_LINE
+def _csqtt_line_ok(line, fork=None):
+    """Membership in the fork's fixed tuple IS the path-safety gate: nothing else ever reaches a path. `fork` None
+    keeps the original question ("is this a csqtt line") for a caller that has no instance at hand."""
+    return line in (CSQTT_KNOWN_LINES if fork is None else _csqtt_known_lines(fork))
+def _csqtt_bin_shared(line=CSQTT_DEFAULT_LINE, fork=None):
+    """The binary slot of a (fork, line).
+
+    ⚠️ FORK "csqtt" KEEPS THE PATHS IT ALWAYS HAD — `<base>/csqtt-server` for 2.1 and `<base>/<line>/csqtt-server`
+    otherwise — so a node that only ever ran csqtt is byte-identical after this change and nothing migrates. Another
+    fork gets its own subtree, `<base>/<fork>/…`, because it publishes a DIFFERENT binary: sharing the slot would let
+    an install of one overwrite the other under a running server, and the version stamp beside it would then lie.
+    `fork` None is csqtt (every caller that predates forks, and every csqtt-only path)."""
+    f = (fork or "").strip() or CSQTT_DEFAULT_FORK
     base = CSQTT_BIN_DIR + "/" + _turn_arch()
-    return base + "/csqtt-server" if line == CSQTT_DEFAULT_LINE else base + "/" + line + "/csqtt-server"
-def _csqtt_ver_path(line=CSQTT_DEFAULT_LINE):   # the INSTALLED build version, stamped beside the line's binary
-    return os.path.dirname(_csqtt_bin_shared(line)) + "/version.txt"
-def _csqtt_installed_ver(line=CSQTT_DEFAULT_LINE):
+    if f != CSQTT_DEFAULT_FORK:
+        base += "/" + f
+    d = _csqtt_default_line(f)
+    return base + "/csqtt-server" if line == d else base + "/" + line + "/csqtt-server"
+def _csqtt_ver_path(line=CSQTT_DEFAULT_LINE, fork=None):   # the INSTALLED build version, stamped beside the line's binary
+    return os.path.dirname(_csqtt_bin_shared(line, fork)) + "/version.txt"
+def _csqtt_installed_ver(line=CSQTT_DEFAULT_LINE, fork=None):
     """What is actually on disk — read from the stamp, never from the panel's desired `ver`. The snapshot used to
     echo inst["ver"] back, which reports whatever the panel ASKED for even when the node never fetched it: a fleet
     would claim an upgrade that never happened. This is the observation half."""
     try:
-        with open(_csqtt_ver_path(line)) as f:
+        with open(_csqtt_ver_path(line, fork)) as f:
             return f.read().strip()[:40]
     except Exception:
         return ""
-def _csqtt_write_ver(ver, line=CSQTT_DEFAULT_LINE):
+def _csqtt_write_ver(ver, line=CSQTT_DEFAULT_LINE, fork=None):
     with contextlib.suppress(Exception):
-        p = _csqtt_ver_path(line); os.makedirs(os.path.dirname(p), exist_ok=True)
+        p = _csqtt_ver_path(line, fork); os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = p + ".tmp"
         with open(tmp, "w") as f:
             f.write((ver or "").strip())
         os.replace(tmp, p)
-def _csqtt_running_line(iface):
-    """The line this instance RUNS, read from where its `server` symlink points — "" when there is no link, or it
-    points at no known slot. The record's `line` is the last COMMITTED line; the two differ only mid-switch."""
+def _csqtt_running_slot(iface):
+    """(line, fork) this instance RUNS, read from where its `server` symlink points — ("", "") when there is no link,
+    or it points at no slot of any known fork. The record's `line`/`fork` are the last COMMITTED values; the two
+    differ only mid-switch. The fork is part of the answer because the slot is per fork: a link into .bin/<arch>/rovs
+    must not be read as "csqtt 2.5" and then compared against csqtt's slots."""
     try:
         tgt = os.readlink(_csqtt_dir(iface) + "/server")
     except OSError:
-        return ""
-    return next((l for l in CSQTT_KNOWN_LINES if tgt == _csqtt_bin_shared(l)), "")
-def _csqtt_line_of(inst):  # the committed line of a node-record instance (absent = 2.1, every pre-lines instance)
+        return ("", "")
+    for f in CSQTT_FORK_OWNER:
+        for l in _csqtt_known_lines(f):
+            if tgt == _csqtt_bin_shared(l, f):
+                return (l, f)
+    return ("", "")
+def _csqtt_running_line(iface):
+    """The line this instance RUNS — _csqtt_running_slot's first half, kept for every caller that only needs it."""
+    return _csqtt_running_slot(iface)[0]
+def _csqtt_running_fork(iface):
+    """The FORK this instance RUNS — from the symlink, else "" (nothing installed). See _csqtt_running_slot."""
+    return _csqtt_running_slot(iface)[1]
+def _csqtt_fork_of(inst):   # the fork of a node-record instance (absent = csqtt: every record written before forks)
+    return ((inst or {}).get("fork") or "").strip() or CSQTT_DEFAULT_FORK
+def _csqtt_line_of(inst, fork=None):
+    """The committed line of a node-record instance, resolved against ITS fork (absent / unknown = that fork's
+    default: 2.1 for csqtt — every pre-lines instance — and 2.5 for RoVS, whose only line it is)."""
+    f = _csqtt_fork_of(inst) if fork is None else (fork or "").strip() or CSQTT_DEFAULT_FORK
     l = ((inst or {}).get("line") or "").strip()
-    return l if _csqtt_line_ok(l) else CSQTT_DEFAULT_LINE
-def _csqtt_ifaces(want, line=CSQTT_DEFAULT_LINE):   # the desired ifaces RUNNING one line — they share its binary, so a build swap restarts them all
-    # By the symlink alone: an iface not installed yet runs nothing, and restarting it would only fail (docker) or
-    # restart a unit that does not exist — its install fetches whatever the slot then holds.
-    return [i for i in (want or {}) if _csqtt_running_line(i) == line]
-# csqtt ships one implementation today; the instance still records WHICH fork, so a second one can never be
-# silently substituted the way an unknown WDTT fork used to be (see _wdtt_fork_unknown).
-CSQTT_FORK_OWNER = {"csqtt": "amurcanov/csqtt"}
+    return l if _csqtt_line_ok(l, f) else _csqtt_default_line(f)
+def _csqtt_ifaces(want, line=CSQTT_DEFAULT_LINE, fork=None):
+    """The desired ifaces RUNNING one (fork, line) — they share its binary, so a build swap restarts them all.
+    By the symlink alone: an iface not installed yet runs nothing, and restarting it would only fail (docker) or
+    restart a unit that does not exist — its install fetches whatever the slot then holds.
+    `fork` None = csqtt, the fork every caller meant before a second one existed."""
+    f = (fork or "").strip() or CSQTT_DEFAULT_FORK
+    return [i for i in (want or {}) if _csqtt_running_slot(i) == (line, f)]
 def _csqtt_fork_unknown(inst):
     f = ((inst or {}).get("fork") or "").strip()
     return "" if (not f or f in CSQTT_FORK_OWNER) else f
+def _csqtt_owner(inst):
+    """The panel-mirror OWNER a (fork's) binary is fetched under — what the panel's /api/node/turn-binary keys on.
+    Unknown forks never reach here (the reconcile refuses them first); an absent fork is csqtt."""
+    return CSQTT_FORK_OWNER.get(_csqtt_fork_of(inst), CSQTT_FORK_OWNER[CSQTT_DEFAULT_FORK])
+def _csqtt_release_tag(fork, ver):
+    """The RELEASE TAG the mirror/releases are asked under for a build `ver` of `fork`. csqtt's releases are tagged
+    "csqtt-<ver>"; RoVS's carry the BARE build stamp (a timestamp like 2026.12.08.23.15) as the tag, so it is `ver`
+    as-is. "" for no version — there is deliberately no "latest" (see _swg_release_get)."""
+    if not ver:
+        return ""
+    return ver if (fork or "").strip() == "rovs" else ("csqtt-" + ver)
 def _csqtt_unit_path(iface): return turn_unit_dir() + "/" + _csqtt_svc(iface) + ".service"
 def _csqtt_present(iface):
     """Is this instance set up on THIS node? docker: its binary symlink is laid down. systemd: unit AND binary."""
@@ -24179,7 +24243,7 @@ def _csqtt_env_drifted(iface, inst):
     have = _env_line(_csqtt_dir(iface) + "/csqtt.env", "CSQTT_DNS")
     return have is not None and have != _turn_dns(inst)
 
-def _csqtt_unit_text(iface, binp, cfgdir):
+def _csqtt_unit_text(iface, binp, cfgdir, inst=None):
     # csqtt = raw-IP TUN: needs CAP_NET_ADMIN + /dev/net/tun. The io_uring syscall set is NOT in @system-service by
     # default, so it is allowed explicitly — required by <=2.0.1, whose dataplane was io_uring and had no fallback;
     # 2.1.5 is Tokio/epoll and does not need it, but the allowance stays while 2.0.1 is a rollback target. The
@@ -24187,7 +24251,11 @@ def _csqtt_unit_text(iface, binp, cfgdir):
     # owns MASQUERADE/forward for the csqtt subnet (reconcile_egress). --no-web: run headless — csqtt's own admin
     # panel (binds 0.0.0.0) + its DPI/syscalls monitor sockets are unused surfaces since the panel owns state via
     # --desired. $SWG_PARAMS unbraced (word-split; empty contributes nothing) — same as WDTT.
-    return ("[Unit]\nDescription=swg-csqtt (" + CSQTT_OWNER + ") — " + iface + "\n"
+    # Description names the OWNER the binary comes from, so `systemctl status` says which fork a server is (RoVS's
+    # release is Endlad2/RoVS's, not amurcanov's). `inst` absent = csqtt, which is what every caller predating forks
+    # passes; the text for csqtt is unchanged.
+    _own = _csqtt_owner(inst) if inst is not None else CSQTT_OWNER
+    return ("[Unit]\nDescription=swg-csqtt (" + _own + ") — " + iface + "\n"
             "After=network-online.target\nWants=network-online.target\n\n"
             "[Service]\nType=simple\n" + _fork_unit_path_env() + "EnvironmentFile=-" + cfgdir + "/csqtt.env\n"
             # Same recovery as the docker path's _csqtt_clear_stale_tun: a TUN still holding this name makes the
@@ -24253,7 +24321,7 @@ def _swg_release_get(tag, arch, dest, want, what):
     with contextlib.suppress(OSError): os.remove(tmp)
     return (False, "GitHub was unreachable from this node" + ((": " + err) if err else ""))
 
-def _csqtt_fetch_bin(inst, binshared, line=CSQTT_DEFAULT_LINE):
+def _csqtt_fetch_bin(inst, binshared, line=CSQTT_DEFAULT_LINE, fork=None):
     """Put the csqtt server binary at `binshared`. '' on success, else WHY not — naming the actual cause.
 
     Panel mirror FIRST (the node already holds an outbound channel to the panel, and reaches it on boxes where
@@ -24265,35 +24333,43 @@ def _csqtt_fetch_bin(inst, binshared, line=CSQTT_DEFAULT_LINE):
     a message that blames US for not publishing the release, when the release exists and it was the panel's own
     fetch that failed. Nothing in that sentence pointed at the network, so there was nothing to act on.
     """
+    f = (fork or "").strip() or _csqtt_fork_of(inst)
     if not _turn_arch_ok():
         return ("no csqtt build for this architecture (" + os.uname().machine + ") — we publish amd64/arm64 only")
     arch = _turn_arch()
     ver = (inst.get("ver") or "").strip()
     want = (inst.get("sha256") or "").strip()
-    if not ver and line != CSQTT_DEFAULT_LINE:
-        # The versionless fetch is "the panel's current build" — 2.1's. Into another line's slot it would put a 2.1
-        # binary under every server on that line while they report the other line (a request from an older panel
-        # carries no build for them). Wait for a panel that names one.
+    if not ver and line != _csqtt_default_line(f):
+        # The versionless fetch is "the panel's current build" — the fork's DEFAULT line's. Into another line's slot it
+        # would put that line's binary under every server on this line while they report the other one (a request from
+        # an older panel carries no build for them). Wait for a panel that names one.
         return "the panel named no csqtt " + line + " build to fetch — this server keeps its slot until it does"
-    if _csqtt_panel_fetch(binshared, want, ver or "csqtt") and os.path.exists(binshared):
-        _csqtt_write_ver(ver, line)   # stamp what we actually installed — the version board reads this, not the request
+    # The MIRROR KEY: csqtt's is the panel's own tag spelling ("csqtt" = its current build), a fork's is its build
+    # version, because the panel resolves it to that fork's release. _csqtt_release_tag then says what GitHub is
+    # asked for (csqtt-<ver> vs RoVS's bare stamp).
+    if _csqtt_panel_fetch(binshared, want, (ver or f) if f != CSQTT_DEFAULT_FORK else (ver or "csqtt"), f) and os.path.exists(binshared):
+        _csqtt_write_ver(ver, line, f)   # stamp what we actually installed — the version board reads this, not the request
         return ""
-    okd, why = _swg_release_get(("csqtt-" + ver) if ver else "", arch, binshared, want, "csqtt")
+    okd, why = _swg_release_get(_csqtt_release_tag(f, ver), arch, binshared, want, "csqtt")
     if okd:
-        _csqtt_write_ver(ver, line)
+        _csqtt_write_ver(ver, line, f)
         return ""
     return ("couldn't fetch the csqtt binary for " + arch + (" " + ver if ver else "")
             + " — the panel's mirror had none, and " + why
             + ". If GitHub is blocked here, set SWG_TURN_MIRROR on the panel to a proxy you trust.")
 
-def _csqtt_panel_fetch(dest, want_sha, tag="csqtt"):
-    """Fetch our patched csqtt server from the panel mirror (same /api/node/turn-binary transport, keyed by the
-    csqtt owner + a version tag). Best-effort; A2 pre-places the binary, the panel CSQTT_BUILDS lands in A3."""
+def _csqtt_panel_fetch(dest, want_sha, tag="csqtt", fork=None):
+    """Fetch a csqtt-family server binary from the panel mirror (same /api/node/turn-binary transport, keyed by the
+    fork's owner + a version tag). Best-effort; A2 pre-places the binary, the panel CSQTT_BUILDS lands in A3.
+    ⚠️ The OWNER is the fork's: the panel serves a fork's release under its own owner key, so asking under csqtt's
+    for a RoVS build finds nothing there — and, worse, could serve csqtt's bytes for a RoVS server."""
+    _f = (fork or "").strip() or CSQTT_DEFAULT_FORK
     with contextlib.suppress(Exception):
-        return _turn_panel_fetch(CSQTT_OWNER, tag or "csqtt", _turn_arch(), dest, want_sha)
+        return _turn_panel_fetch(CSQTT_FORK_OWNER.get(_f, CSQTT_OWNER), tag or ("csqtt" if _f == CSQTT_DEFAULT_FORK else _f),
+                                 _turn_arch(), dest, want_sha)
     return False
 
-def _csqtt_update_binary(inst, ver, ifaces, line=CSQTT_DEFAULT_LINE):
+def _csqtt_update_binary(inst, ver, ifaces, line=CSQTT_DEFAULT_LINE, fork=None):
     """Swap one LINE's csqtt binary to a different published build. Re-fetch (atomic replace — a running process
     keeps the old inode), stamp the version, then restart every instance so they exec the new one. Mirrors
     _wdtt_update_binary; csqtt has ONE binary per line on a node, so every iface on that line restarts together
@@ -24302,12 +24378,13 @@ def _csqtt_update_binary(inst, ver, ifaces, line=CSQTT_DEFAULT_LINE):
     Without this, publishing a new CSQTT_BUILDS moved nothing: both _csqtt_fetch_bin call sites are guarded by
     `if not os.path.exists(binshared)`, so a node that already had a binary kept its old one for ever and only a
     fresh install ever saw the new build."""
-    binshared = _csqtt_bin_shared(line)
-    _e = _csqtt_fetch_bin(dict(inst, ver=ver), binshared, line)
+    f = (fork or "").strip() or _csqtt_fork_of(inst)
+    binshared = _csqtt_bin_shared(line, f)
+    _e = _csqtt_fetch_bin(dict(inst, ver=ver), binshared, line, f)
     if _e or not os.path.exists(binshared):
         return _e or ("csqtt binary missing after a reportedly successful fetch — check free space on "
                       + os.path.dirname(binshared))
-    _csqtt_write_ver(ver, line)
+    _csqtt_write_ver(ver, line, f)
     if NODE_KIND == "docker":                     # container: restart each supervised child so it execs the new binary
         with contextlib.suppress(Exception): os.chmod(binshared, 0o755)
         insts = _csqtt_load(); err = ""
@@ -24611,7 +24688,7 @@ def _csqtt_verify_stable(iface):
     if not os.path.isdir("/sys/class/net/" + iface):
         return "the server is running but never brought up its tunnel " + iface
     return ""
-def _csqtt_switch_line(inst, frm, to, ver, siblings=(), stopped=()):
+def _csqtt_switch_line(inst, frm, to, ver, siblings=(), stopped=(), fork=None):
     """Move one instance from line `frm` to line `to`. Returns (err, memo): ("", False) switched; (err, False) not
     switched and nothing changed (a fetch that may work next sync); (err, True) the new line would not run, the
     instance is back on `frm` with `frm`'s store, and the node must not retry this (line, build) on its own.
@@ -24623,16 +24700,17 @@ def _csqtt_switch_line(inst, frm, to, ver, siblings=(), stopped=()):
     restarted onto it too (_csqtt_update_binary): stamping the slot with the new build while they keep the old inode
     would make their own update check see "already current" and leave them on the old build for good."""
     iface = inst["iface"]; cfgdir = _csqtt_dir(iface); binp = cfgdir + "/server"
+    f = (fork or "").strip() or _csqtt_fork_of(inst)
     if not ver:
         return ("the panel named no csqtt " + to + " build to run", False)
-    tgt = _csqtt_bin_shared(to)
-    if not os.path.exists(tgt) or _csqtt_installed_ver(to) != ver:   # the wanted build rides the switch: one restart, not two
+    tgt = _csqtt_bin_shared(to, f)
+    if not os.path.exists(tgt) or _csqtt_installed_ver(to, f) != ver:   # the wanted build rides the switch: one restart, not two
         others = [i for i in siblings if i != iface]
         # _csqtt_update_binary verifies the server it is handed: hand it a RUNNING sibling, so a sibling that does not
         # come back on the new build is what gets reported — not this server (still up on `frm`), nor a stopped one.
         _vfy = next((i for i in others if i not in stopped), others[0] if others else "")   # `stopped`: THIS pass's flags
-        e = (_csqtt_update_binary(dict(inst, iface=_vfy), ver, others, to) if others and os.path.exists(tgt)
-             else _csqtt_fetch_bin(dict(inst, ver=ver), tgt, to))
+        e = (_csqtt_update_binary(dict(inst, iface=_vfy), ver, others, to, f) if others and os.path.exists(tgt)
+             else _csqtt_fetch_bin(dict(inst, ver=ver), tgt, to, f))
         if e or not os.path.exists(tgt):
             return (e or "csqtt " + to + " binary missing after a reportedly successful fetch", False)
         with contextlib.suppress(Exception): os.chmod(tgt, 0o755)
@@ -24661,7 +24739,7 @@ def _csqtt_switch_line(inst, frm, to, ver, siblings=(), stopped=()):
     log(LOG_WARNING, "csqtt %s: line %s (%s) would not run — back on %s: %s", iface, to, ver, frm, err)
     _csqtt_stop_one(iface)
     _csqtt_store_restore(cfgdir, frm)
-    _csqtt_relink(binp, _csqtt_bin_shared(frm))
+    _csqtt_relink(binp, _csqtt_bin_shared(frm, f))
     werr = _csqtt_start_one(dict(inst, line=frm)) or _csqtt_verify(iface)
     _csqtt_cut_clear(iface)
     return (err + ("" if not werr else " — and back on " + frm + " it did not come up either: " + werr), True)
@@ -24678,8 +24756,8 @@ def _csqtt_cut_line(iface):
             l = f.read().strip()
     except OSError:
         return ""
-    return l if _csqtt_line_ok(l) else ""
-def _csqtt_abort_switch(inst, back):
+    return l if _csqtt_line_ok(l) else ""   # (fork-agnostic: the marker is only ever compared with _cur of the same instance)
+def _csqtt_abort_switch(inst, back, fork=None):
     """Roll a crash-cut switch back onto `back` — the way a failed verify does: `back`'s store copy (taken right after
     the marker) goes back in, so `back` never starts on a store the other line may have half-migrated. Whatever that
     line wrote since is dropped: device bindings re-register on the next connect (REBIND), the passwords come from
@@ -24687,7 +24765,7 @@ def _csqtt_abort_switch(inst, back):
     iface = inst["iface"]; cfgdir = _csqtt_dir(iface)
     _csqtt_stop_one(iface)
     _csqtt_store_restore(cfgdir, back)
-    _csqtt_relink(cfgdir + "/server", _csqtt_bin_shared(back))
+    _csqtt_relink(cfgdir + "/server", _csqtt_bin_shared(back, (fork or "").strip() or _csqtt_fork_of(inst)))
     _csqtt_cut_clear(iface)
     if inst.get("stopped"):
         return ""
@@ -24700,15 +24778,16 @@ def _csqtt_install(inst):
                 "Update the node (its page offers \"update node to …\"), then this server installs on the next sync. "
                 "Known here: " + ", ".join(sorted(CSQTT_FORK_OWNER)) + ".")
     iface = inst["iface"]; cfgdir = _csqtt_dir(iface); line = _csqtt_line_of(inst)
-    binshared = _csqtt_bin_shared(line); binp = cfgdir + "/server"
+    fork = _csqtt_fork_of(inst)                     # the binary slot AND the mirror owner are per fork
+    binshared = _csqtt_bin_shared(line, fork); binp = cfgdir + "/server"
     if not os.path.exists(binshared):
         # A build whose fetch failed is walked again only after CSQTT_FETCH_RETRY_S, as a switch's (NR-4): a server whose binary
         # neither the mirror nor GitHub serves walked them on every sync — ≈ 90 s with GitHub blackholed — and the node read
         # offline (1.8.9 qualification NODED-3). Meanwhile it repeats what the card already says — that walk's reason.
-        _fk = (line, (inst.get("ver") or "").strip())
+        _fk = (fork, line, (inst.get("ver") or "").strip())   # per fork: the same (line, build) of two forks is two fetches
         if time.monotonic() < _CSQTT_FETCH_LATER.get(_fk, 0):
-            return NODE_ERRORS.get(iface) or "the csqtt %s binary could not be fetched a moment ago — tried again within 5 minutes" % (_fk[1] or line)
-        _err = _csqtt_fetch_bin(inst, binshared, line)    # panel mirror, then GitHub-direct + operator mirrors
+            return NODE_ERRORS.get(iface) or "the csqtt %s binary could not be fetched a moment ago — tried again within 5 minutes" % (_fk[2] or line)
+        _err = _csqtt_fetch_bin(inst, binshared, line, fork)    # panel mirror, then GitHub-direct + operator mirrors
         if _err:
             _CSQTT_FETCH_LATER[_fk] = time.monotonic() + CSQTT_FETCH_RETRY_S
             return _err
@@ -24722,7 +24801,7 @@ def _csqtt_install(inst):
         err = _csqtt_docker_start(inst)
         return err or _csqtt_verify(iface)
     try:
-        with open(_csqtt_unit_path(iface), "w") as f: f.write(_csqtt_unit_text(iface, binp, cfgdir))
+        with open(_csqtt_unit_path(iface), "w") as f: f.write(_csqtt_unit_text(iface, binp, cfgdir, inst))
     except Exception as e:
         return ("unit write failed: " + str(e))[:160]
     host_sh("systemctl daemon-reload; " + sc_enable_now(_csqtt_svc(iface)) + " >/dev/null 2>&1")
@@ -24770,7 +24849,7 @@ def _csqtt_unit_drifted(iface, inst):
     except OSError:
         return False                       # missing unit is the install path's problem, not a drift
     cfgdir = _csqtt_dir(iface)
-    return have.strip() != _csqtt_unit_text(iface, cfgdir + "/server", cfgdir).strip()
+    return have.strip() != _csqtt_unit_text(iface, cfgdir + "/server", cfgdir, inst).strip()
 
 def _csqtt_reconfigure(inst):
     """Apply a transport-param change (listen / tun-addr / max / params) to a running instance: rewrite csqtt.env
@@ -24780,12 +24859,13 @@ def _csqtt_reconfigure(inst):
     # ⚠️ THE COMMITTED LINE'S slot. _csqtt_write_cfgdir relinks `server` on every reconfigure (a param change, unit or
     # env drift, the bind heal) — linking the 2.1 slot here would quietly put a 2.5 server back on 2.1.
     line = _csqtt_line_of(inst)
-    binshared = _csqtt_bin_shared(line)
+    fork = _csqtt_fork_of(inst)
+    binshared = _csqtt_bin_shared(line, fork)
     if not os.path.exists(binshared):        # same-arch self-heal, mirroring _wdtt_reconfigure: without this
-        _fk = (line, (inst.get("ver") or "").strip())   # a reconfigure lays a DANGLING symlink and restarts into 203/EXEC.
+        _fk = (fork, line, (inst.get("ver") or "").strip())   # a reconfigure lays a DANGLING symlink and restarts into 203/EXEC.
         if time.monotonic() < _CSQTT_FETCH_LATER.get(_fk, 0):   # a failed fetch waits, as _csqtt_install's (NODED-3)
-            return NODE_ERRORS.get(iface) or "the csqtt %s binary could not be fetched a moment ago — tried again within 5 minutes" % (_fk[1] or line)
-        _e = _csqtt_fetch_bin(inst, binshared, line)
+            return NODE_ERRORS.get(iface) or "the csqtt %s binary could not be fetched a moment ago — tried again within 5 minutes" % (_fk[2] or line)
+        _e = _csqtt_fetch_bin(inst, binshared, line, fork)
         if _e:
             _CSQTT_FETCH_LATER[_fk] = time.monotonic() + CSQTT_FETCH_RETRY_S
             return _e
@@ -24794,7 +24874,7 @@ def _csqtt_reconfigure(inst):
     try:
         _csqtt_write_cfgdir(inst, binshared, binp, cfgdir)
         if NODE_KIND != "docker":
-            with open(_csqtt_unit_path(iface), "w") as f: f.write(_csqtt_unit_text(iface, binp, cfgdir))
+            with open(_csqtt_unit_path(iface), "w") as f: f.write(_csqtt_unit_text(iface, binp, cfgdir, inst))
     except Exception as e:
         return ("reconfigure failed: " + str(e))[:160]
     if NODE_KIND == "docker":
@@ -25458,18 +25538,23 @@ def reconcile_csqtt(want, remove=None):
             # counts as on the line it was leaving (`_cut`); a still-wanted switch then runs again, whole, on a later pass.
             # ⚠️ A request WITHOUT `line` keeps the running line: an older or downgraded panel sends none, and reading that
             # as "2.1" would pull every 2.5 server back. Its `ver` is then a 2.1 build, so it applies only to a 2.1 server.
+            # ⚠️ THE FORK DECIDES EVERYTHING BELOW: which lines exist, which binary slot, which owner the mirror is
+            # asked under. `_fork` is the requested one (absent = csqtt) and is recorded on the instance, so every
+            # later pass — and the snapshot the panel reads — names the same server software.
+            _fork = _csqtt_fork_of(inst)
+            _fdef = _csqtt_default_line(_fork)
             _cut = _csqtt_cut_line(iface)
             _cur = (_cut or _csqtt_running_line(iface)
-                    or (prev.get("line") if _csqtt_line_ok(prev.get("line")) else "") or CSQTT_DEFAULT_LINE)
+                    or (prev.get("line") if _csqtt_line_ok(prev.get("line"), _fork) else "") or _fdef)
             _line = (inst.get("line") or "").strip()
             if not _line:
                 _line = _cur
-                if _cur != CSQTT_DEFAULT_LINE:
+                if _cur != _fdef:
                     inst.pop("ver", None)
-            if not _csqtt_line_ok(_line):
+            if not _csqtt_line_ok(_line, _fork):
                 res["errors"].append(iface + ": this node doesn't know csqtt " + _line[:16] + " — update the node (its page offers "
                                      "\"update node to …\"), then the server moves on the next sync. Known here: "
-                                     + ", ".join(CSQTT_KNOWN_LINES) + ".")
+                                     + ", ".join(_csqtt_known_lines(_fork)) + ".")
                 _line = _cur
                 inst["ver"] = (inst.get("cur_ver") or "").strip()   # the panel's build for what runs, or none
             inst["line"] = _cur                       # what runs — becomes _line only once a switch is verified
@@ -25573,9 +25658,9 @@ def reconcile_csqtt(want, remove=None):
                     inst["line"] = _line              # nothing runs yet, so there is nothing to switch: install the wanted line
                 if inst["line"] != _line:
                     # installing what ran: that line's build, never the asked one (else what its slot was stamped with)
-                    inst["ver"] = (inst.get("cur_ver") or "").strip() or _csqtt_installed_ver(inst["line"])
+                    inst["ver"] = (inst.get("cur_ver") or "").strip() or _csqtt_installed_ver(inst["line"], _fork)
                 if inst.get("restart") != prev.get("restart"):   # the operator's Restart: its failed fetch is tried at once (NODED-3)
-                    _CSQTT_FETCH_LATER.pop((_csqtt_line_of(inst), (inst.get("ver") or "").strip()), None)
+                    _CSQTT_FETCH_LATER.pop((_fork, _csqtt_line_of(inst), (inst.get("ver") or "").strip()), None)
                 # Never over a server we don't manage: ours deletes the TUN by name as it starts. Asked only when a device of
                 # that name exists here (no device, nothing to pull — and no process walk on an ordinary install), and when
                 # the scan cannot say, not at all: a skipped install is loud and retried, a pulled live TUN is neither.
@@ -25617,19 +25702,19 @@ def reconcile_csqtt(want, remove=None):
                 # change exists to remove. Unstamped means UNKNOWN, so it re-fetches once and stamps the truth.
                 _want_ver = (inst.get("ver") or "").strip()
                 if inst.get("restart") != prev.get("restart"):
-                    _CSQTT_FETCH_LATER.pop((_line, _want_ver), None)   # the operator's Restart: a failed fetch is tried at once
+                    _CSQTT_FETCH_LATER.pop((_fork, _line, _want_ver), None)   # the operator's Restart: a failed fetch is tried at once
                 if _cut:
                     # A switch away from `_cut` that a crash cut (noded died between its marker and its verify): roll it
                     # back the way a failed verify does — `_cut`'s store copy back in, its slot back, started. Never
                     # "resumed": what ran meanwhile was never verified, and a store it may have half-migrated must not
                     # be what `_cut` starts on. A still-wanted switch runs again, whole, on a later pass.
                     _sw_pass[0] = _switched = True
-                    err = _csqtt_abort_switch(inst, _cut)
+                    err = _csqtt_abort_switch(inst, _cut, _fork)
                     log(LOG_WARNING, "csqtt %s: a switch away from %s was cut by a restart — rolled back", iface, _cut)
                     if err:
                         res["errors"].append(iface + ": rolled back to csqtt " + _cut + ", but: " + err)
                 elif _line != _cur and not inst.get("line_failed") and (
-                        _sw_pass[0] or time.monotonic() < _CSQTT_FETCH_LATER.get((_line, _want_ver), 0)):
+                        _sw_pass[0] or time.monotonic() < _CSQTT_FETCH_LATER.get((_fork, _line, _want_ver), 0)):
                     # ONE switch per pass: each holds the pass for its stable verify (≥ 5 s), and ten at once would stall
                     # every other reconcile on the node for over a minute. The rest wait a sync, shown as "switching".
                     # A (line, build) whose fetch failed waits CSQTT_FETCH_RETRY_S: tried every sync, the whole walk
@@ -25640,8 +25725,8 @@ def reconcile_csqtt(want, remove=None):
                     # A LINE SWITCH (§4.2): this one instance moves; the wanted build rides along, so no build
                     # update follows. A fetch that failed changed nothing and is tried again later (above); a line
                     # that would not RUN is reverted by the switch itself and memoed, so it is not retried every sync.
-                    err, _memo = _csqtt_switch_line(inst, _cur, _line, _want_ver, _csqtt_ifaces(want, _line),
-                                                    {i for i, r in want.items() if (r or {}).get("stopped")})
+                    err, _memo = _csqtt_switch_line(inst, _cur, _line, _want_ver, _csqtt_ifaces(want, _line, _fork),
+                                                    {i for i, r in want.items() if (r or {}).get("stopped")}, _fork)
                     # `_switched` = the server WAS restarted (switched, or reverted). A fetch that failed restarted
                     # nothing: a Restart stamp must still restart it, and its own line's build still applies.
                     # The pass budget is spent only by a RESTART (switched, or reverted). A fetch that failed spends
@@ -25649,7 +25734,7 @@ def reconcile_csqtt(want, remove=None):
                     # (line, build) is marked, so ten servers asking for one unfetchable build walk the mirrors once.
                     _sw_pass[0] = _switched = (not err) or _memo
                     if err and not _memo:
-                        _CSQTT_FETCH_LATER[(_line, _want_ver)] = time.monotonic() + CSQTT_FETCH_RETRY_S
+                        _CSQTT_FETCH_LATER[(_fork, _line, _want_ver)] = time.monotonic() + CSQTT_FETCH_RETRY_S
                     if not err:
                         inst["line"] = _line; inst.pop("line_failed", None)
                         log(LOG_INFO, "csqtt %s: switched %s → %s (%s)", iface, _cur, _line, _want_ver)
@@ -25668,11 +25753,11 @@ def reconcile_csqtt(want, remove=None):
                     # Everything below that can fetch (a reconfigure's or a re-install's self-heal) fetches into the
                     # slot of what RUNS — so it must name that line's build, never the requested line's.
                     inst["ver"] = _run_ver
-                if (not _switched and _run_ver and _run_ver != _csqtt_installed_ver(_cur)
-                        and time.monotonic() >= _CSQTT_FETCH_LATER.get((_cur, _run_ver), 0)):   # FN-2(c): as a switch waits
-                    err = _csqtt_update_binary(inst, _run_ver, _csqtt_ifaces(want, _cur) or [iface], _cur)
+                if (not _switched and _run_ver and _run_ver != _csqtt_installed_ver(_cur, _fork)
+                        and time.monotonic() >= _CSQTT_FETCH_LATER.get((_fork, _cur, _run_ver), 0)):   # FN-2(c): as a switch waits
+                    err = _csqtt_update_binary(inst, _run_ver, _csqtt_ifaces(want, _cur, _fork) or [iface], _cur, _fork)
                     if err:
-                        _CSQTT_FETCH_LATER[(_cur, _run_ver)] = time.monotonic() + CSQTT_FETCH_RETRY_S
+                        _CSQTT_FETCH_LATER[(_fork, _cur, _run_ver)] = time.monotonic() + CSQTT_FETCH_RETRY_S
                         res["errors"].append(iface + ": " + err); have[iface] = inst; continue
                     res["changed"] += 1
                 # NOTE the `have[iface] = inst` before each continue. Without it an error here DROPPED the
@@ -26465,6 +26550,7 @@ def csqtt_snapshot():
         # was not running, beside an empty password store it could not read. Two wrong answers that agreed.
         active = ("active" if _csqtt_docker_pid(iface) else "inactive") if NODE_KIND == "docker" else _unit_active(svc)
         _rl = _csqtt_cut_line(iface) or _csqtt_running_line(iface) or _csqtt_line_of(inst)   # a cut switch is being rolled back to its marker's line
+        _rf = _csqtt_fork_of(inst)                      # …and the FORK whose slot that line lives in (csqtt's or RoVS's)
         pj = _csqtt_read_store(_csqtt_dir(iface), _rl)   # passwords.json (<=2.0.1) or csqtt.db (2.1.5+, by line)
         pwds, devs = {}, {}
         for did, d in (pj.get("devices") or {}).items():
@@ -26495,11 +26581,11 @@ def csqtt_snapshot():
                     # the panel's fork list had nothing to match a running csqtt against and showed the fork as
                     # "not yet used" while the node was running two of them. Absent on an old record = the single
                     # csqtt fork known here, the same assumption _csqtt_fork_unknown already makes.
-                    "fork": (inst.get("fork") or "").strip() or next(iter(CSQTT_FORK_OWNER)),
+                    "fork": _rf,   # from the instance (absent = csqtt); _csqtt_fork_of is the one reader of that rule
                     # OBSERVED, not requested: the stamp beside the binary. Echoing inst["ver"] reported whatever
                     # the panel asked for even when the node never fetched it — a fleet claiming an upgrade it had
                     # not performed. "" = a pre-versioning binary of unknown build (the reconcile re-fetches it).
-                    "version": _csqtt_installed_ver(_rl),
+                    "version": _csqtt_installed_ver(_rl, _rf),
                     # The LINE it runs, from the symlink (docs/CSQTT-LINES-PLAN.md) — during a failed or half-done
                     # switch this is the truth, and `version` above is that line's stamp, not another line's.
                     "line": _rl,

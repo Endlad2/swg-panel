@@ -45,29 +45,29 @@ import { ROOT, check, done } from "./spa_env.mjs";
 
 const MODE = process.argv.includes("--perturb") ? process.argv[process.argv.indexOf("--perturb") + 1] : null;
 const PLANTS = {
-  hide: ["turn.js", "export const csqttLinesOn = () => (Store.csqttLines || []).length > 1;", "export const csqttLinesOn = () => true;"],
+  hide: ["turn.js", "export const csqttLinesOn = fork => csqttForkLines(fork).length > 1;", "export const csqttLinesOn = fork => true;"],
   blocked: ["turn.js", "  const blocked = moving && !csqttNodeLines(node).includes(want);", "  const blocked = false;"],
-  unoffered: ["turn.js", "  if (!csqttLinesOn() && value === CSQTT_DEFAULT_LINE) return null;", "  if (!csqttLinesOn()) return null;"],
+  unoffered: ["turn.js", "  if (!csqttLinesOn(fork) && value === def) return null;", "  if (!csqttLinesOn(fork)) return null;"],
   refuse: ["turn.js", "    ...(id !== value && !can.includes(id) ? {", "    ...(false ? {"],
   failed: ["turn.js", "  const failed = c.line_failed && c.line_failed.line === want ? c.line_failed : null;", "  const failed = c.line_failed || null;"],
   runline: ["turn.js", "  return seen ? s.run : s.want;", "  return s.want;"],
-  ardrop: ["turn.js", "export const csqttArDropAsk = (cfg, line) => !csqttArLine(line) && !!(cfg && (cfg.app_routing || (cfg.app_routing_except || []).length));",
-    "export const csqttArDropAsk = (cfg, line) => false;"],
+  ardrop: ["turn.js", "export const csqttArDropAsk = (cfg, line, fork) => !csqttArLine(line, fork) && !!(cfg && (cfg.app_routing || (cfg.app_routing_except || []).length));",
+    "export const csqttArDropAsk = (cfg, line, fork) => false;"],
   artpl: ["turn.js", "template_domains: a.domains_mode === \"direct\" && !!a.template_domains,", "template_domains: !!a.template_domains,"],
   runseen: ["turn.js", "  return seen ? s.run : s.want;", "  return s.run;"],
-  ifver: ["turn.js", "      <${CsqttVersionField} node=${node} value=${line} onChange=${setLine}/>\n    </div>", "    </div>"],
+  ifver: ["turn.js", "      <${CsqttVersionField} node=${node} value=${line} onChange=${setLine} fork=${cfg.fork || \"csqtt\"}/>\n    </div>", "    </div>"],
   ifline: ["turn.js", "...(lineDirty ? { line } : {}), ...(is25 && arNow !== arKey.current", "...(is25 && arNow !== arKey.current"],
   arxnull: ["turn.js", "  app_routing: own && arOn(ar).length ? arBody(ar) : null });", "  app_routing: arBody(ar) });"],
   arxempty: ["turn.js", "  app_routing: own && arOn(ar).length ? arBody(ar) : null });", "  app_routing: own ? arBody(ar) : null });"],
   axalways: ["turn.js", "...(is25 && axNow !== axKey.current ?", "...(is25 ?"],
-  arondraft: ["turn.js", "  const arOn = csqttArDropAsk(cfg, CSQTT_DEFAULT_LINE);",
-              "  const arOn = csqttArDropAsk((((Store.nodes || []).find(x => x.id === node) || {}).csqtt_cfg || {})[iface], CSQTT_DEFAULT_LINE);"],
-  aronoff: ["turn.js", "  const arOn = csqttArDropAsk(cfg, CSQTT_DEFAULT_LINE);", "  const arOn = csqttArDropAsk({}, CSQTT_DEFAULT_LINE);"],
+  arondraft: ["turn.js", "  const arOn = csqttArDropAsk(cfg, def, fork);",
+              "  const arOn = csqttArDropAsk((((Store.nodes || []).find(x => x.id === node) || {}).csqtt_cfg || {})[iface], def, fork);"],
+  aronoff: ["turn.js", "  const arOn = csqttArDropAsk(cfg, def, fork);", "  const arOn = csqttArDropAsk({}, def, fork);"],
   cqadopt: ["screen-nodes.js", "            ${_cAdopting.has(ifn) ? html`<${StatusTag} cls=\"tg-busy\" icon=\"clock\" label=${T(\"tag|adopting\")}", "            ${false ? html`<${StatusTag} cls=\"tg-busy\" icon=\"clock\" label=${T(\"tag|adopting\")}"],
   cqtwice: ["screen-nodes.js", "\n                             && !(_cAdopting.has(ifn) && (nrec.csqtt_candidates || []).some(c => c && c.iface === ifn)))", ")"],
   adopterr: ["iface.js", "    ${adopting && failErr   /*", "    ${false && failErr   /*"],
   ifnever: ["iface.js", "  const never = !adopting && !!missing", "  const never = !!missing"],
-  ifadopt: ["iface.js", "  const adopting = ((isCsq ? nrec.csqtt_adopting : nrec.wdtt_adopting) || []).includes(iface);",
+  ifadopt: ["iface.js", "  const adopting = ((isCsq ? nrec.csqtt_adopting : isMrtt ? nrec.mrtt_adopting : nrec.wdtt_adopting) || []).includes(iface);",
             "  const adopting = !isCsq && (nrec.wdtt_adopting || []).includes(iface);"],
   rswho: ["routing.js", " here=${here} onTyped=${typedOnly} cell=${e => html`<${WhoDevices} rep=${rep} e=${e} node=${node}/>`}", " here=${here}"],
   arxkeys: ["turn.js", "export const arxSend = ax => ax.map(({ who, app_routing }) => ({ who, app_routing }));", "export const arxSend = ax => ax;"],
@@ -203,7 +203,7 @@ check("[9] no stored rule: every app, direct, empty", JSON.stringify(TU.arBody(T
 const sheet = (TSRC.split("export function EditCsqttSheet(")[1] || "").split("\nexport function ")[0];
 check("[10] the interface sheet exists where this gate looks", sheet.length > 500, sheet.length);
 const row = (sheet.split('<div class="row2">')[1] || "").split("\n    </div>")[0];
-check("[10] the Version sits on the csqtt server's line (one row2)", /T\("csqtt server"\)/.test(row) && row.includes("<${CsqttVersionField} node=${node} value=${line} onChange=${setLine}/>"), row.slice(0, 200));
+check("[10] the Version sits on the csqtt server's line (one row2)", /T\("csqtt server"\)/.test(row) && row.includes("<${CsqttVersionField} node=${node} value=${line} onChange=${setLine} fork=${cfg.fork || \"csqtt\"}/>"), row.slice(0, 200));
 check("[10] a changed version is sent with the save", sheet.includes("...(lineDirty ? { line } : {})"));
 check("[10] …after the same questions as the csqtt-proxy modal", sheet.includes("if (lineDirty && askCsqttLine(sw, node, iface, { ...cfg, app_routing: arOn(ar).length ? arBody(ar) : null, app_routing_except: ax }, line, doSave)) return;")
       && TSRC.includes("if (lineDirty && askCsqttLine(sw, node, iface, cfg, line, endpointDirty ? askEndpoint : doSave)) return;"));
@@ -226,7 +226,7 @@ const q2 = after("2.1", "2.5", "2.1");
 check("[10] …while a real pick of 2.5 over 2.1 still stands and is sent", q2.line === "2.5" && q2.lineDirty, q2);
 check("[10] a hand-over of the version the record already says is no pick either", TU.csqttPickOf("2.5", { line: "2.5" }) === null && TU.csqttPickOf(null, {}) === null);
 check("[10] …and the node's notices about the last switch", sheet.includes("<${CsqttLineNotices} sw=${sw} dirty=${lineDirty}/>"));
-check("[10] App routing follows the picked line", sheet.includes("const is25 = csqttArLine(lineDirty ? line : cfg.line);"));
+check("[10] App routing follows the picked line", sheet.includes("const is25 = csqttArLine(lineDirty ? line : cfg.line, cfg.fork || \"csqtt\");"));
 Store.nodes = [{ id: "nnew", csqtt_cfg: { q: { line: "2.5", app_routing: { domains: ["ya.ru"] } }, z: {} } }];
 Store.stats = { nnew: { csqtt_lines: ["2.1", "2.5"], csqtt: [{ iface: "q", line: "2.5" }, { iface: "z", line: "2.1" }] } };
 const UI = await import(pathToFileURL(path.join(ROOT, "js", "ui.js")).href);

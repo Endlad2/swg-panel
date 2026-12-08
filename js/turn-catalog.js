@@ -29,6 +29,10 @@ export const TURN_FORKS_FALLBACK = [
   { id: "samosvalishe", label: "hack-diaz", owner: "hackdiaz-dev/free-turn-proxy", wrap: "-obf-profile rtpopus", keyflag: "-obf-key", color: "#E0A85F", colorL: "#C07A1E", protocols: ["wg", "awg"] },
   { id: "anton48", label: "anton48", owner: "anton48/vk-turn-proxy", wrap: "-wrap-srtp", color: "#D9CF5F", colorL: "#8E8420", protocols: ["wg"] },
   { id: "Moroka8", label: "Moroka8", owner: "Moroka8/vk-turn-proxy", wrap: "-wrap", color: "#E07A9A", colorL: "#C24468", protocols: ["wg", "awg"], hidden: true },
+  // The csqtt FAMILY, second fork: RoVS is a rebrand of csqtt 2.5.3 (same wire, same flags), so it is the same KIND —
+  // only the product name, the author and the release it comes from differ. ONE line (2.5): there is no RoVS 2.1.
+  { id: "csqtt", label: "amurcanov", product: "CSQTT", owner: "amurcanov/csqtt", kind: "csqtt", wrap: "", keyflag: "--password", color: "#38BDF8", colorL: "#0284C7", protocols: ["raw"], csqtt_lines: ["2.1", "2.5"], csqtt_default_line: "2.1" },
+  { id: "rovs", label: "Endlad2", product: "RoVS", owner: "Endlad2/RoVS", kind: "csqtt", wrap: "", keyflag: "--password", color: "#F97316", colorL: "#C2410C", protocols: ["raw"], csqtt_lines: ["2.5"], csqtt_default_line: "2.5" },
 ];
 
 // turn-proxy display label: strip the vk-turn-proxy- prefix and render as name:port (a "-NNNN"
@@ -62,6 +66,12 @@ export function turnForkList() {
       protocols: (Array.isArray(s.protocols) && s.protocols.length) ? s.protocols : ["wg", "awg"],
       settings: Array.isArray(s.settings) ? s.settings : [], client_settings: Array.isArray(s.client_settings) ? s.client_settings : [], clients: s.clients || [], compat: s.compat || {}, client_schemas: s.client_schemas || {},
       wdtt_versions: Array.isArray(s.wdtt_versions) ? s.wdtt_versions : [],   // published builds; EMPTY = nothing a node could install yet
+      // csqtt-KIND forks carry their OWN lines (csqtt: 2.1 + 2.5, RoVS: 2.5 only), so the Version field and the create
+      // sheet are per FORK — offering RoVS 2.1 would install a protocol no RoVS client speaks. Absent (an older panel)
+      // falls back to the panel-wide Store.csqttLines, which is csqtt's list — the only fork that existed then.
+      csqtt_lines: Array.isArray(s.csqtt_lines) ? s.csqtt_lines : null,
+      csqtt_default_line: s.csqtt_default_line || "",   // the line a NEW server of this fork runs ("" = CSQTT_DEFAULT_LINE)
+      csqtt_versions: Array.isArray(s.csqtt_versions) ? s.csqtt_versions : [],   // its default line's published builds
       reach_vouched: s.reach_vouched === true,   // DEVICE ACCESS §11.2 F4: the build a create installs proves a device's owner (else the create sheet warns)
       awg3: s.awg3 !== false,   // can its app carry AmneziaWG 3.1? The catalog says false for WINGS-N only; absent = yes (docs/AWG3-PLAN.md D-apps)
       client_dns: s.client_dns || "",   // the DNS a WDTT / csqtt server hands its clients when the panel sets none (docs/DNS-SETTINGS-PLAN.md §3.3)

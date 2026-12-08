@@ -74,7 +74,7 @@ ROOT = os.path.abspath(os.path.join(HERE, ".."))
 NODED = os.environ.get("SWG_NODED") or os.path.join(ROOT, "swg-noded")
 
 PLANTS = {   # name: (section, anchor, replacement)
-    "reconfigure": (("[5]", "[25]"), "    line = _csqtt_line_of(inst)\n    binshared = _csqtt_bin_shared(line)\n    if not os.path.exists(binshared):        # same-arch",
+    "reconfigure": (("[5]", "[25]"), "    line = _csqtt_line_of(inst)\n    fork = _csqtt_fork_of(inst)\n    binshared = _csqtt_bin_shared(line, fork)\n    if not os.path.exists(binshared):        # same-arch",
                     "    line = _csqtt_line_of(inst)\n    binshared = _csqtt_bin_shared()\n    if not os.path.exists(binshared):        # same-arch"),
     "absent": ("[6]", "            if not _line:\n                _line = _cur\n", "            if not _line:\n                _line = CSQTT_DEFAULT_LINE\n"),
     "stable": (("[3]", "[11]"), "    err = _csqtt_start_one(dict(inst, line=to)) or _csqtt_verify_stable(iface)\n",
@@ -86,30 +86,30 @@ PLANTS = {   # name: (section, anchor, replacement)
     "markorder": ("[11]", "        _csqtt_store_copy(cfgdir, frm)\n        _csqtt_cut_mark(iface, frm)\n", "        _csqtt_cut_mark(iface, frm)\n        _csqtt_store_copy(cfgdir, frm)\n"),
     "fetchswitched": (("[12]", "[17]"), "                    _sw_pass[0] = _switched = (not err) or _memo", "                    _sw_pass[0] = _switched = True"),
     "unknowncur": ("[18]", "                inst[\"ver\"] = (inst.get(\"cur_ver\") or \"\").strip()   # the panel's build for what runs, or none", "                inst.pop(\"ver\", None)"),
-    "budget": (("[12]", "[22]"), "                        _CSQTT_FETCH_LATER[(_line, _want_ver)] = time.monotonic() + CSQTT_FETCH_RETRY_S", "                        pass"),
-    "buildbackoff": ("[23]", "\n                        and time.monotonic() >= _CSQTT_FETCH_LATER.get((_cur, _run_ver), 0)):   # FN-2(c): as a switch waits", "):"),
+    "budget": (("[12]", "[22]"), "                        _CSQTT_FETCH_LATER[(_fork, _line, _want_ver)] = time.monotonic() + CSQTT_FETCH_RETRY_S", "                        pass"),
+    "buildbackoff": ("[23]", "\n                        and time.monotonic() >= _CSQTT_FETCH_LATER.get((_fork, _cur, _run_ver), 0)):   # FN-2(c): as a switch waits", "):"),
     "dl-direct": ("[24]", 'err, tmp = "", dest + ".dl"', 'err, tmp = "", dest'),
     "csq-install": ("[25]", '        if time.monotonic() < _CSQTT_FETCH_LATER.get(_fk, 0):\n            return NODE_ERRORS.get(iface) or "the csqtt', '        if False:\n            return NODE_ERRORS.get(iface) or "the csqtt'),
     "csq-reconf": ("[25]", "        if time.monotonic() < _CSQTT_FETCH_LATER.get(_fk, 0):   # a failed fetch waits, as _csqtt_install's (NODED-3)\n", "        if False:\n"),
-    "csq-restart": ("[25]", '                    _CSQTT_FETCH_LATER.pop((_csqtt_line_of(inst), (inst.get("ver") or "").strip()), None)\n', "                    pass\n"),
+    "csq-restart": ("[25]", '                    _CSQTT_FETCH_LATER.pop((_fork, _csqtt_line_of(inst), (inst.get("ver") or "").strip()), None)\n', "                    pass\n"),
     "wdtt-install": ("[26]", '        if time.monotonic() < _CSQTT_FETCH_LATER.get(_fk, 0):\n            return NODE_ERRORS.get(iface) or "the %s WDTT %s binary could not be fetched a moment ago — tried again within 5 minutes" % (fork, _want_ver or "current")', '        if False:\n            return NODE_ERRORS.get(iface) or "the %s WDTT %s binary could not be fetched a moment ago — tried again within 5 minutes" % (fork, _want_ver or "current")'),
     "wdtt-reconf": ("[26]", '        if time.monotonic() < _CSQTT_FETCH_LATER.get(_fk, 0):\n            return NODE_ERRORS.get(iface) or "the %s WDTT %s binary could not be fetched a moment ago — tried again within 5 minutes" % (fork, _fk[1] or "current")', '        if False:\n            return NODE_ERRORS.get(iface) or "the %s WDTT %s binary could not be fetched a moment ago — tried again within 5 minutes" % (fork, _fk[1] or "current")'),
-    "restartretry": ("[22]", "                    _CSQTT_FETCH_LATER.pop((_line, _want_ver), None)", "                    pass"),
+    "restartretry": ("[22]", "                    _CSQTT_FETCH_LATER.pop((_fork, _line, _want_ver), None)", "                    pass"),
     "starve": ("[12]", "                    _sw_pass[0] = _switched = (not err) or _memo", "                    _switched = (not err) or _memo; _sw_pass[0] = True"),
     "markerkeep": ("[20]", "                if not err and _cut:\n                    _csqtt_cut_clear(iface)", "                if _cut:\n                    _csqtt_cut_clear(iface)"),
-    "verfallback": ("[20]", "(inst.get(\"cur_ver\") or \"\").strip() or _csqtt_installed_ver(inst[\"line\"])", "(inst.get(\"cur_ver\") or \"\").strip()"),
+    "verfallback": ("[20]", "(inst.get(\"cur_ver\") or \"\").strip() or _csqtt_installed_ver(inst[\"line\"], _fork)", "(inst.get(\"cur_ver\") or \"\").strip()"),
     "notpresent-ver": ("[20]", "                if inst[\"line\"] != _line:\n                    # installing what ran", "                if False:\n                    # installing what ran"),
     "notpresent-cut": ("[20]", "                    _csqtt_store_restore(_csqtt_dir(iface), _cut)\n                    log(LOG_WARNING", "                    log(LOG_WARNING"),
     "snapcut": ("[21]", "        _rl = _csqtt_cut_line(iface) or _csqtt_running_line(iface)", "        _rl = _csqtt_running_line(iface)"),
     "runver": ("[19]", "                if inst.get(\"line\") == _cur:\n", "                if False:\n"),
-    "onepass": ("[12]", "_sw_pass[0] or time.monotonic() < _CSQTT_FETCH_LATER.get((_line, _want_ver), 0))", "time.monotonic() < _CSQTT_FETCH_LATER.get((_line, _want_ver), 0))"),
+    "onepass": ("[12]", "_sw_pass[0] or time.monotonic() < _CSQTT_FETCH_LATER.get((_fork, _line, _want_ver), 0))", "time.monotonic() < _CSQTT_FETCH_LATER.get((_line, _want_ver), 0))"),
     "restart": ("[13]", "and not inst.get(\"stopped\") and not _switched:\n                if NODE_KIND == \"docker\":\n                    _csqtt_docker_start(inst)", "and not inst.get(\"stopped\"):\n                if NODE_KIND == \"docker\":\n                    _csqtt_docker_start(inst)"),
     "curver": (("[14]", "[17]", "[19]"), "                _run_ver = _want_ver if _line == _cur else (inst.get(\"cur_ver\") or \"\").strip()", "                _run_ver = _want_ver if _line == _cur else \"\""),
     "ar-reconcile": ("[27]", '_body = _csqtt_desired_body(inst) if _pw_seen', '_body = _csqtt_desired_body(dict(inst, app_routing=None)) if _pw_seen'),
     "ar-cfgdir": ("[27]", 'f.write(_csqtt_desired_body(inst) + "\\n")', 'f.write(_csqtt_desired_body(dict(inst, app_routing=None)) + "\\n")'),
-    "nover": ("[15]", "    if not ver and line != CSQTT_DEFAULT_LINE:\n", "    if False:\n"),
-    "ifaces": ("[16]", "    return [i for i in (want or {}) if _csqtt_running_line(i) == line]", "    return [i for i, r in (want or {}).items() if (_csqtt_running_line(i) or _csqtt_line_of(r)) == line]"),
-    "build": (("[8]", "[16]"), "    return [i for i in (want or {}) if _csqtt_running_line(i) == line]", "    return list(want or {})"),   # one function, two sections
+    "nover": ("[15]", "    if not ver and line != _csqtt_default_line(f):\n", "    if False:\n"),
+    "ifaces": ("[16]", "    return [i for i in (want or {}) if _csqtt_running_slot(i) == (line, f)]", "    return [i for i, r in (want or {}).items() if (_csqtt_running_line(i) or _csqtt_line_of(r)) == line]"),
+    "build": (("[8]", "[16]"), "    return [i for i in (want or {}) if _csqtt_running_slot(i) == (line, f)]", "    return list(want or {})"),   # one function, two sections
 }
 MODE = sys.argv[sys.argv.index("--perturb") + 1] if "--perturb" in sys.argv else ""
 SECTION = [""]
@@ -156,11 +156,11 @@ GOOD = "#!/bin/sh\ntrap '' HUP\nexec sleep 300\n"   # a real csqtt reloads desir
 DIES = "#!/bin/sh\necho MIGRATED-BY-2.5 > \"$1/csqtt.db\"\nsleep 2\nexit 1\n"
 BUILD = {"2.1": GOOD, "2.5": GOOD}
 FETCHES = []
-def fake_fetch(inst, dest, line="2.1"):
+def fake_fetch(inst, dest, line="2.1", fork=None):   # (…, fork) since RoVS made csqtt a family: every fetch names its slot
     FETCHES.append((line, inst.get("ver")))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     open(dest, "w").write(BUILD[line]); os.chmod(dest, 0o755)
-    N._csqtt_write_ver(inst.get("ver") or "", line)
+    N._csqtt_write_ver(inst.get("ver") or "", line, fork)
     return ""
 REAL_FETCH = N._csqtt_fetch_bin
 N._csqtt_fetch_bin = fake_fetch
@@ -272,13 +272,13 @@ try:
     # ── the reconcile ─────────────────────────────────────────────────────────────────────────────────────────
     SWITCHES, UPDATES = [], []
     real_switch, real_update = N._csqtt_switch_line, N._csqtt_update_binary
-    def rec_switch(inst, frm, to, ver, siblings=(), stopped=()):
+    def rec_switch(inst, frm, to, ver, siblings=(), stopped=(), fork=None):   # (…, fork): csqtt is a family now
         SWITCHES.append((inst["iface"], frm, to, ver)); return SWITCH_RESULT[0]
     UPDATE_RESULT = [""]
-    def rec_update(inst, ver, ifaces, line="2.1"):
+    def rec_update(inst, ver, ifaces, line="2.1", fork=None):
         UPDATES.append((ver, tuple(sorted(ifaces)), line))
         if not UPDATE_RESULT[0]:
-            N._csqtt_write_ver(ver, line)
+            N._csqtt_write_ver(ver, line, fork)
         return UPDATE_RESULT[0]
     N._csqtt_switch_line = rec_switch; N._csqtt_update_binary = rec_update
     SWITCH_RESULT = [("", False)]
@@ -578,7 +578,7 @@ try:
     section("[25] csqtt: a NEW server's install, and a reconfigure's self-heal, wait a window after a failed fetch (NODED-3)")
     clk = _Clock(); N.time = clk
     FETCHED = []
-    def fail_fetch(inst, dest, line="2.1"):
+    def fail_fetch(inst, dest, line="2.1", fork=None):   # (…, fork): csqtt is a FAMILY now — RoVS fetches into its own slot
         FETCHED.append((inst.get("iface"), line, inst.get("ver")))
         return "couldn't fetch the csqtt binary for amd64 " + (inst.get("ver") or "") + UNFETCHABLE
     real_env_drifted = N._csqtt_env_drifted
