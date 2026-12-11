@@ -46,7 +46,7 @@ WG_MTU="${WG_MTU:-1280}"               # interface MTU — 1280 leaves headroom 
 
 PANEL_DOMAIN="${PANEL_DOMAIN:-}"       # panel URL: IP, host, or host/subpath (e.g. vpn.example.com/swg). Blank = this host's IP.
 STORE_CONFIGS="${STORE_CONFIGS:-true}"   # keep client configs on the panel so QR/download stay available (set false for no secrets at rest)
-TOTS_VK_WORKSPACE="${TOTS_VK_WORKSPACE:-}" # 1 = allow per-config VK Workspace guest invitations
+TOTS_VK_WORKSPACE="${TOTS_VK_WORKSPACE:-}" # 1 = enable VK Workspace guest TURN
 TOTS_TELEMOST_URL="${TOTS_TELEMOST_URL:-}" # opt into local ToTS with this Yandex Telemost meeting
 TOTS_WB_CHAT_BUILD_DIR="${TOTS_WB_CHAT_BUILD_DIR:-}" # opt into local ToTS from a staged WB Chat build
 TOTS_PUBLIC_HOST="${TOTS_PUBLIC_HOST:-}"   # required public IPv4 when enabling ToTS

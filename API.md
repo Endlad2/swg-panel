@@ -82,11 +82,13 @@ For WB Chat, build `tots-server` from the ToTS workspace with
 `GET /api/tots/status` lists the available providers in `data.providers`.
 
 Enable VK Workspace with `TOTS_VK_WORKSPACE=1` and `TOTS_PUBLIC_HOST`.
-Call `POST /api/tots/configs/create` with `provider: "vk-workspace"` and
-`call_link: "https://calls.myteam.mail.ru/join/<code>"`, alongside the device
-ID, password and validity period. The panel forwards the guest invitation as
-`provider_data["vk-workspace"]["call_links"]`. Create a meeting and copy its
-guest invitation from [VK Workspace Calls](https://app.workspace.vk.ru/calls).
+Pass `provider: "vk-workspace"` to create a Workspace profile. The client
+obtains guest TURN credentials using an empty provider object.
+
+Enable both `TOTS_VK_WORKSPACE=1` and `TOTS_MAX=1` to create a mixed profile
+with `provider: "vk-workspace-max"`. The issued URI contains
+`"provider_data": {"vk-workspace": {}, "max": {}}`. Bind the MAX group on the
+client and set the worker shares there.
 
 MAX runs on the client's own session: the account *and* the group live in the
 client's browser profile (desktop) or WebView (phones). The panel never sees

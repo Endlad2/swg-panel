@@ -3,7 +3,7 @@
 # directly when adding ToTS to an already installed panel.
 set -euo pipefail
 
-revision=53a729273106c5869d2a83c605c8bbc122e5a6ae
+revision=f818d3052312e6fb84917fd14c302697b611934e
 tots_dir=/opt/swg-tots
 envfile=/etc/swg-tots/server.env
 unit=/etc/systemd/system/swg-tots.service

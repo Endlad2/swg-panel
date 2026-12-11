@@ -3,7 +3,9 @@
 All notable user-facing changes to **swgPanel**. This file starts at `1.3.11-beta`;
 earlier releases predate the changelog — see the git history. · Русский: [CHANGELOG.ru.md](CHANGELOG.ru.md)
 
-## [Unreleased]
+## [1.8.12] — 2026-12-11
+
+- ToTS 0.2.0 and combined VK Workspace / MAX configs. Workspace obtains guest TURN credentials on the client.
 
 ### Added
 

@@ -25723,6 +25723,8 @@ def tots_api(path, body):
     max_provider = os.environ.get("SWG_TOTS_MAX") == "1"
     providers = (["telemost"] if room else []) + (["wb-chat"] if wb_chat else []) + (
         ["max"] if max_provider else []) + (["vk-workspace"] if workspace_enabled else [])
+    if workspace_enabled and max_provider:
+        providers.append("vk-workspace-max")
     if not token or not providers:
         return 503, {"ok": False, "error": "ToTS is not configured", "code": "tots_disabled"}
 
@@ -25749,21 +25751,15 @@ def tots_api(path, body):
                     request.update(tots_wb_chat_payload(body))
                 except ValueError as exc:
                     return 400, {"ok": False, "error": str(exc), "code": "bad_request"}
-            elif provider == "max" and max_provider:
+            elif provider in ("max", "vk-workspace-max") and provider in providers:
                 try:
                     request.update(tots_max_payload(body))
                 except ValueError as exc:
                     return 400, {"ok": False, "error": str(exc), "code": "bad_request"}
+                if provider == "vk-workspace-max":
+                    request.update(provider="vk-workspace", provider_data={"vk-workspace": {}, "max": {}})
             elif provider == "vk-workspace" and workspace_enabled:
-                link = body.get("call_link")
-                if not isinstance(link, str) or not re.fullmatch(
-                    r"https://calls\.myteam\.mail\.ru/join/[a-zA-Z0-9_-]{1,128}/*", link.strip()
-                ):
-                    return 400, {"ok": False, "error": "A VK Workspace guest call link is required", "code": "bad_request"}
-                workspace_room = link.strip()
-                request.update(provider="vk-workspace", provider_data={
-                    "vk-workspace": {"call_links": [workspace_room.rstrip("/")]},
-                })
+                request.update(provider="vk-workspace", provider_data={"vk-workspace": {}})
             elif provider == "telemost" and room:
                 request.update(provider="telemost", provider_data={"telemost": {"join_link": room}})
             else:
