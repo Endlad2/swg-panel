@@ -1434,9 +1434,9 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
   // Adopting BY PATH — the same choice the adopt sheet offers, because it is the same decision: what is this
   // interface? "auto" used to be inferred from the conf, which is fine for wg/awg but says nothing about WDTT.
   const exWdtt = existing && proto === "wdtt";
-  const fail = t => { setBusy(false); setMsg({ k: "err", t }); };
-  const save = async () => {
-    setBusy(true); setMsg({ k: "work", t: T("requesting…") });
+  const submitting = useRef(false);
+  const fail = t => setMsg({ k: "err", t });
+  const submit = async () => {
     /* ONE GATE FOR EVERY BRANCH THAT SHIPS ROUTING. wdtt, csqtt and wg/awg all spread `egressBody(eg)` into
        their create call; only the adopt branch (`existing`) ships none, which is why the foot's `disabled`
        carries the same `!existing` — the two now say it in the same words. This check used to live INSIDE
@@ -1470,7 +1470,7 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
         // endpoint — so typing a WDTT directory here never completed an adoption in the first place.
         const c = conf.trim();
         if (!c.startsWith("/")) return fail(T("Enter the absolute path to the server's config directory (the one holding wg-keys.dat)."));
-        setBusy(false); closeModal();
+        closeModal();
         openModal(html`<${AdoptDormantWdttSheet} node=${node} nrec=${nrec}
           d=${{ config_dir: c.replace(/\/+$/, ""), fork: "", store: "", users: [], listen_port: 0, wg_port: 0 }}/>`);
         return;
@@ -1529,7 +1529,7 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
         // the recreate flow, or by typing the name of a missing one, whose record the panel brings back with it
         ...(proto === "awg" && (gen === "3.1" || (pre && pre.gen === "3.1") || awgDict3(((nrec.missing_ifaces || {})[nm] || {}).awg_params)) ? { awg_gen: gen } : {}) });
     }
-    if (!r.ok) return fail(srvText(r) || T("Request failed."));
+    if (!r || !r.ok) return fail((r && srvText(r)) || T("Request failed."));
     reportDropped(r);   // §5.4 — create carries a routing block too (the new-interface sheet has the field)
     // optimistic: show the card — WITH the details just entered — the instant Create is clicked (use the
     // component-scoped state vars, not the else-block locals). Onboarding doesn't know subnet/port yet.
@@ -1539,7 +1539,7 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
       : { type: proto, subnet: subnet.trim(), port: port.trim(), endpoint: ipPickerVal(hostSel, hostCustom), at: Date.now(),
           ...(proto === "awg" && gen === "3.1" ? { gen: "3.1" } : {}) };
     if (ghost && !existing) Store.ghostRekey[node + "|" + _newName] = { peers: ghost.peers || [], at: Date.now() };   // phase 2: rekey these once the fresh iface is live
-    closeModal(); Store.apply(); await Store.poll();
+    closeModal(); Store.apply(); void Store.poll().catch(() => {});
     if (!existing && !isWdtt && !isCsqtt && !isMrtt && isBridge) { openModal(html`<${BridgePortSheet} iface=${_newName} port=${port.trim()}/>`); return; }
     toast(ghost ? ((ghost.peers || []).length === 1
         ? T("Recreating {v1} — keep this tab open and its 1 peer is rekeyed automatically once it's back; otherwise rekey it from its peer view. Then hand out the fresh config.", { v1: _newName })
@@ -1564,6 +1564,15 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
   const nameErr = _nameTaken === "managed" ? T("An interface named {v1} already exists on this node.", { v1: iface.trim() })
     : _nameTaken === "unmanaged" ? T("{v1} is already on this node but isn't managed by the panel — Adopt it instead (its keys and users are kept).", { v1: iface.trim() })
     : null;
+  // Stop double taps before Preact has re-rendered the disabled button.
+  const save = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setBusy(true); setMsg({ k: "work", t: T("requesting…") });
+    try { await submit(); }
+    catch (e) { fail(e && e.message ? e.message : T("Request failed.")); }
+    finally { submitting.current = false; setBusy(false); }
+  };
   // live port-collision checks (new interface → no own ports). WDTT also needs its DTLS ≠ internal WG port.
   const pperr = portErrMsg(node, port, []);
   const wgperr = isWdtt ? ((port.trim() && wgPort.trim() && Number(port) === Number(wgPort)) ? T("The DTLS port and internal WG port must differ.") : portErrMsg(node, wgPort, [])) : null;
@@ -1686,9 +1695,9 @@ export function LoadIfaceSheet({ node, pre, ghost, back }) {
         </div>
         <div class="field"><label>DNS</label><input value=${dns} onInput=${e => setDns(e.target.value)} placeholder="1.1.1.1"/><div class="hint">${T("Comma-separated")}</div></div>
         <${NatSourcePick} node=${node} value=${eg} onChange=${setEg}/>
-      <//>` : null}<//>
+      <//>` : null}
     <//>`}
-    ${msg ? html`<div class=${"formmsg " + msg.k}>${msg.t}</div>` : null}
+    ${msg ? html`<div class=${"formmsg " + msg.k} role=${msg.k === "err" ? "alert" : "status"}>${msg.t}</div>` : null}
   <//>`;
 }
 // Delete an interface — destructive, so gated behind typing "DELETE <iface>" (case-sensitive).

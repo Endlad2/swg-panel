@@ -47,13 +47,23 @@ export const REQ_TIMEOUT = 90000;
    are fetched from OUTSIDE it (the changelog lives in the repo, in one file per language), and the server
    is the one holding the outbound connection. One header here beats a query parameter on each endpoint:
    it applies to calls that already exist, and it cannot be forgotten by the next endpoint someone adds. */
-async function _fetch(u, opts, ms) {
+async function _fetchJson(u, opts, ms, accept401 = false) {
   const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), ms || REQ_TIMEOUT);   // `ms`: the one call that legitimately outlasts it (docker-confirm)
+  const t = setTimeout(() => ac.abort(), ms || REQ_TIMEOUT);   // covers headers AND the response body
   const o = { ...(opts || {}), signal: ac.signal, headers: { ...((opts || {}).headers || {}), "X-SWG-Lang": lang() } };
-  try { return await fetch(u, o); }
-  catch (e) { if (e && e.name === "AbortError") throw new Error(T("the panel didn't respond in time")); throw e; }
-  finally { clearTimeout(t); }
+  try {
+    const r = await fetch(u, o);
+    if (r.status === 401 && !accept401) return _on401();
+    try { return await r.json(); }
+    catch (e) {
+      // A reverse proxy may return HTML rather than the API's JSON error.
+      if (e && e.name === "SyntaxError") throw new Error(T("Request failed."));
+      throw e;
+    }
+  } catch (e) {
+    if (e && e.name === "AbortError") throw new Error(T("the panel didn't respond in time"));
+    throw e;
+  } finally { clearTimeout(t); }
 }
 // A range key as a query: a named range, or a custom window's key "custom:YYYYMMDD-YYYYMMDD" (views.js dashKey) → its
 // panel days. The ranged endpoints answer a custom window with the axis they used (`axis`), which the Overview reads.
@@ -67,8 +77,8 @@ export function rangeQ(k) {
   return "range=custom&from=" + w.from + "&to=" + w.to;
 }
 export const api = {
-  async get(p) { const r = await _fetch(url(p)); if (r.status === 401) return _on401(); return r.json(); },
-  async post(p, b, ms) { const r = await _fetch(url(p), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) }, ms); if (r.status === 401 && !/\/api\/login$/.test(p)) return _on401(); return r.json(); },
+  async get(p) { return _fetchJson(url(p)); },
+  async post(p, b, ms) { return _fetchJson(url(p), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) }, ms, /\/api\/login$/.test(p)); },
   login(b) { return this.post("/api/login", b); },
   logout() { return this.post("/api/logout", {}); },
   state() { return this.get("/api/state"); },

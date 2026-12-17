@@ -31,6 +31,6 @@ console.log("[the wait each side keeps]");
 check("the server's dry-run wait is read (seconds)", wait > 0, wait);
 check("the default request timeout is shorter than it (the case this exists for)", dflt > 0 && dflt < wait * 1000, { dflt, wait });
 check("the Confirm call asks for longer than the server waits", ask > wait * 1000, { ask, wait });
-check("the fetch wrapper honours a per-call timeout", /async function _fetch\(u, opts, ms\)/.test(store) && /setTimeout\(\(\) => ac\.abort\(\), ms \|\| REQ_TIMEOUT\)/.test(store));
-check("…and api.post passes it through", /async post\(p, b, ms\) \{ const r = await _fetch\(url\(p\), \{[^}]*\}, ms\)/.test(store) || /async post\(p, b, ms\)[\s\S]{0,200}\}, ms\);/.test(store));
+check("the fetch wrapper honours a per-call timeout", /async function _fetchJson\(u, opts, ms, accept401 = false\)/.test(store) && /setTimeout\(\(\) => ac\.abort\(\), ms \|\| REQ_TIMEOUT\)/.test(store));
+check("…and api.post passes it through", /async post\(p, b, ms\)\s*\{\s*return _fetchJson\(url\(p\),[\s\S]{0,180}\}, ms,/.test(store));
 done(PERTURB);
